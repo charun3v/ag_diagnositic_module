@@ -56,6 +56,10 @@ def can_export_research(user):
     return user.has_perm('diagnosis.export_diagnosis_data')
 
 
+def can_export_identifiable(user):
+    return can_export_research(user) and can_view_patients(user)
+
+
 def capability_required(check_fn):
     """Decorator enforcing login + server-side capability check."""
     def decorator(view_func):

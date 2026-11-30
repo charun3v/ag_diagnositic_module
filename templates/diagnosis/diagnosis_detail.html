@@ -11,6 +11,9 @@
         {% if CAN_ENTER_CLINICAL %}
             <a href="{% url 'diagnosis_edit' dx.diagnosis_id %}" class="btn-access btn-sm">✏️ Edit</a>
             <a href="{% url 'diagnosis_status_update' dx.diagnosis_id %}" class="btn-access btn-sm">🔄 Update Status</a>
+            {% if dx.is_oncological %}
+                <a href="{% url 'diagnosis_retrospective_coding' dx.diagnosis_id %}" class="btn-access btn-sm">🏷️ Retrospective Coding</a>
+            {% endif %}
             <a href="{% url 'diagnosis_relationship_create' dx.diagnosis_id %}" class="btn-access btn-sm">🔗 Link Related Diagnosis</a>
             {% if dx.is_active %}
                 <a href="{% url 'diagnosis_inactivate' dx.diagnosis_id %}" class="btn-access btn-sm" style="color: #8b0000;">Mark Inactive</a>
@@ -55,6 +58,8 @@
         <div class="form-grid">
             <div><strong>Primary Anatomical Site:</strong> {{ details.primary_site.site_name|default:'-' }}</div>
             <div><strong>Anatomical Subsite:</strong> {{ details.anatomical_subsite.subsite_name|default:'-' }}</div>
+            <div><strong>Official ICD-O Topography:</strong> {% if details.selected_topography_code %}<code>{{ details.selected_topography_code }}</code> — {{ details.selected_topography_term }} <span class="help-hint">({{ details.get_topography_coding_status_display }})</span>{% else %}-{% endif %}</div>
+            {% if details.topography_override_reason %}<div><strong>Topography Override Justification:</strong> {{ details.topography_override_reason }}</div>{% endif %}
             <div><strong>Laterality:</strong> {{ details.get_laterality_display }}</div>
             <div><strong>Histopathology Availability:</strong> {{ details.histopathology_availability.name|default:'-' }}</div>
             <div><strong>Selected Histology Term:</strong> {{ details.selected_histology_term_text|default:'Not assigned' }}</div>
@@ -81,6 +86,9 @@
             <strong>Classification &amp; Registry Identifiers:</strong>
             Diagnosis UUID: <code>{{ dx.diagnosis_uid }}</code> &bull;
             ICD-11 Code: <code>{{ dx.selected_icd11_code|default:'—' }}</code> ({{ dx.selected_icd11_version }})
+            {% if details and details.selected_topography_code %}
+                &bull; ICD-O Topography: <code>{{ details.selected_topography_code }}</code> ({{ details.selected_topography_version }})
+            {% endif %}
             {% if details and details.selected_combined_code %}
                 &bull; Morphology: <code>{{ details.selected_morphology_code }}</code>
                 &bull; Behaviour: <code>/{{ details.selected_behaviour_code }}</code> ({{ details.selected_behaviour_description }})

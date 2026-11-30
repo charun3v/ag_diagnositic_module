@@ -2,6 +2,11 @@ from django.contrib import admin
 from terminology.models import (
     ICD11Entity,
     ICD11Synonym,
+    ICDOTopography,
+    ICDOTopographyTerm,
+    AnatomicalSiteMapping,
+    AnatomicalSubsiteMapping,
+    TerminologyRelease,
     TumourBehaviour,
     HistologyCode,
     HistologyTerm,
@@ -123,3 +128,38 @@ class TerminologyImportHistoryAdmin(admin.ModelAdmin):
 class TerminologyImportIssueAdmin(admin.ModelAdmin):
     list_display = ('import_history', 'row_number', 'severity', 'code_or_key', 'message')
     list_filter = ('severity',)
+
+
+@admin.register(TerminologyRelease)
+class TerminologyReleaseAdmin(ProtectedOfficialTerminologyAdmin):
+    list_display = ('classification_system', 'edition', 'revision', 'release_version', 'release_year', 'validation_status', 'is_active', 'is_default')
+    list_filter = ('classification_system', 'validation_status', 'is_active', 'is_default')
+
+
+@admin.register(ICDOTopography)
+class ICDOTopographyAdmin(ProtectedOfficialTerminologyAdmin):
+    list_display = ('code', 'clean_display_term', 'classification_level', 'parent_category', 'is_selectable', 'source_page', 'release', 'is_active')
+    list_filter = ('classification_level', 'is_selectable', 'is_nos', 'is_overlapping', 'is_active', 'release')
+    search_fields = ('code', 'dotless_code', 'clean_display_term')
+    raw_id_fields = ('parent_category',)
+
+
+@admin.register(ICDOTopographyTerm)
+class ICDOTopographyTermAdmin(admin.ModelAdmin):
+    list_display = ('term', 'term_type', 'topography', 'validation_status', 'is_active')
+    list_filter = ('term_type', 'validation_status', 'is_active')
+    search_fields = ('term', 'topography__code')
+    raw_id_fields = ('topography',)
+
+
+@admin.register(AnatomicalSiteMapping)
+class AnatomicalSiteMappingAdmin(admin.ModelAdmin):
+    list_display = ('local_site', 'topography', 'mapping_relationship', 'mapping_status', 'approved_by', 'is_active')
+    list_filter = ('mapping_status', 'mapping_relationship', 'is_active')
+
+
+@admin.register(AnatomicalSubsiteMapping)
+class AnatomicalSubsiteMappingAdmin(admin.ModelAdmin):
+    list_display = ('local_subsite', 'topography', 'mapping_relationship', 'mapping_status', 'approved_by', 'is_active')
+    list_filter = ('mapping_status', 'mapping_relationship', 'is_active')
+    raw_id_fields = ('local_subsite', 'topography')

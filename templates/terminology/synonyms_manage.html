@@ -5,11 +5,11 @@
 {% block content %}
 <div class="access-panel">
     <div class="access-panel-header">
-        <span>🏷️ Manage Approved ICD-11 Synonyms &amp; Histology Aliases</span>
+        <span>🏷️ Manage Approved ICD-11, Histology &amp; ICD-O Topography Aliases</span>
         <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Terminology Admin</a>
     </div>
     <div class="access-panel-body">
-        <p class="help-hint">Aliases and abbreviations require clinical validation (<code>is_validated=True</code>) before appearing in search endpoints.</p>
+        <p class="help-hint">Aliases and abbreviations require clinical validation before appearing in clinical search endpoints.</p>
         <div class="form-grid">
             <div class="access-panel" style="margin:0;">
                 <div class="access-panel-header"><span>Add ICD-11 Synonym / Abbreviation</span></div>
@@ -66,7 +66,56 @@
                     </form>
                 </div>
             </div>
+
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>Add ICD-O Topography Alias / Variant</span></div>
+                <div class="access-panel-body">
+                    <form method="post">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="add_topography_term">
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>Assignable ICD-O Code (e.g. C50.4)</label>
+                            <input type="text" name="topography_code" class="form-control" required>
+                        </div>
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>Alias / Variant Term</label>
+                            <input type="text" name="term" class="form-control" required>
+                        </div>
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>Term Type</label>
+                            <select name="term_type" class="form-control">
+                                <option value="local_alias">Local Clinical Alias</option>
+                                <option value="spelling_variant">Spelling Variant</option>
+                                <option value="abbreviation">Abbreviation</option>
+                                <option value="official_related">Official Related Term</option>
+                            </select>
+                        </div>
+                        <label style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+                            <input type="checkbox" name="is_validated" value="1"> Clinically Validated
+                        </label>
+                        <button type="submit" class="btn-access btn-primary-action btn-sm">Add Topography Term</button>
+                    </form>
+                </div>
+            </div>
         </div>
+
+        <h4 style="margin-top:16px;">ICD-O Topography Synonyms, Related Terms &amp; Aliases ({{ topo_terms|length }})</h4>
+        <table class="access-table">
+            <thead><tr><th>Term</th><th>Type</th><th>ICD-O Code</th><th>Validation</th><th>Toggle</th></tr></thead>
+            <tbody>
+                {% for tt in topo_terms %}
+                <tr>
+                    <td><strong>{{ tt.term }}</strong></td>
+                    <td>{{ tt.get_term_type_display }}</td>
+                    <td><code>{{ tt.topography.code }}</code> — {{ tt.topography.clean_display_term }}</td>
+                    <td>{{ tt.get_validation_status_display }}</td>
+                    <td><form method="post">{% csrf_token %}<input type="hidden" name="action" value="validate_topography_term"><input type="hidden" name="term_id" value="{{ tt.id }}"><button class="btn-access btn-sm">Toggle Validated</button></form></td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="5">No additional topography terms.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
 
         <h4 style="margin-top:16px;">Histology Aliases ({{ hist_aliases|length }})</h4>
         <table class="access-table">

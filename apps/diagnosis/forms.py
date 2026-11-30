@@ -11,7 +11,9 @@ from terminology.models import (
     HistologyTerm,
     HistopathologyAvailability,
     ICD11Entity,
+    ICDOTopography,
 )
+from terminology.services.mapping_service import get_approved_topography_candidates
 from diagnosis.models import (
     DiagnosisRelationship,
     OncologyDiagnosisDetails,
@@ -47,6 +49,8 @@ class DiagnosisEntryForm(forms.Form):
         required=False,
         empty_label='-- Select anatomical subsite --',
     )
+    icdo_topography_id = forms.IntegerField(widget=forms.HiddenInput(), required=False)
+    topography_override_reason = forms.CharField(max_length=255, required=False)
     laterality = forms.ChoiceField(
         choices=OncologyDiagnosisDetails.LATERALITY_CHOICES,
         required=False,
@@ -140,6 +144,37 @@ class DiagnosisEntryForm(forms.Form):
         self.cleaned_data['histology_term'] = term
         return term_id
 
+    def clean_icdo_topography_id(self):
+        topo_id = self.cleaned_data.get('icdo_topography_id')
+        if not topo_id:
+            self.cleaned_data['icdo_topography'] = None
+            return None
+        try:
+            topo = ICDOTopography.objects.select_related('release', 'parent_category').get(pk=topo_id)
+        except ICDOTopography.DoesNotExist:
+            raise ValidationError('Selected ICD-O topography record does not exist.')
+        if not topo.is_selectable or topo.classification_level == ICDOTopography.LEVEL_CATEGORY:
+            raise ValidationError(
+                f"ICD-O category heading '{topo.code}' cannot be assigned directly; select an assignable 4-character subcategory."
+            )
+
+        # Allow preserving an unchanged historical topography on existing records,
+        # while blocking inactive/unvalidated releases for newly selected or changed codes.
+        existing_topo_id = None
+        if self.instance and getattr(self.instance, 'oncology_details', None):
+            existing_topo_id = self.instance.oncology_details.icdo_topography_id
+
+        if existing_topo_id != topo.id:
+            if not topo.is_active:
+                raise ValidationError(f"ICD-O topography '{topo.code}' is inactive and cannot be newly assigned.")
+            if not topo.release.is_active:
+                raise ValidationError(f"Terminology release '{topo.release.release_version}' is inactive and cannot be newly assigned.")
+            if topo.release.validation_status != 'validated':
+                raise ValidationError(f"Terminology release '{topo.release.release_version}' is not validated.")
+
+        self.cleaned_data['icdo_topography'] = topo
+        return topo_id
+
     def clean(self):
         cleaned = super().clean()
         category = cleaned.get('diagnosis_category')
@@ -163,6 +198,26 @@ class DiagnosisEntryForm(forms.Form):
                 self.add_error('anatomical_subsite', 'Selected subsite does not belong to the chosen primary anatomical site.')
             elif subsite and not primary_site:
                 self.add_error('primary_site', 'Select a primary anatomical site before choosing a subsite.')
+
+            icdo_topo = cleaned.get('icdo_topography')
+            override_reason = (cleaned.get('topography_override_reason') or '').strip()
+            if icdo_topo and (primary_site or subsite):
+                approved_candidates = get_approved_topography_candidates(
+                    primary_site.id if primary_site else None,
+                    subsite.id if subsite else None,
+                )
+                if approved_candidates and icdo_topo.id not in {c.id for c in approved_candidates}:
+                    if not override_reason:
+                        expected_codes = ', '.join(c.code for c in approved_candidates)
+                        self.add_error(
+                            'icdo_topography_id',
+                            f"Selected ICD-O topography '{icdo_topo.code}' is inconsistent with approved mapping(s) "
+                            f"({expected_codes}) for this local site/subsite. Provide a clinical override justification or clear/align the code.",
+                        )
+                        self.add_error(
+                            'topography_override_reason',
+                            'Required when overriding an approved local-to-ICD-O anatomical mapping.',
+                        )
 
             for msg in validate_basis_vs_histopathology(bases, histo_avail, histo_term):
                 self.add_error(None, msg)
@@ -227,3 +282,26 @@ class DiagnosisInactivateForm(forms.Form):
         required=True,
         widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Reason for marking record inactive / erroneous'}),
     )
+
+
+class RetrospectiveCodingForm(forms.Form):
+    """Controlled retrospective coding workflow preserving original diagnosis date and audit trail."""
+    icdo_topography_id = forms.IntegerField(widget=forms.HiddenInput(), required=True)
+    reason = forms.CharField(
+        max_length=255,
+        required=True,
+        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Clinical / registry reason for retrospective topography coding'}),
+    )
+
+    def clean_icdo_topography_id(self):
+        topo_id = self.cleaned_data.get('icdo_topography_id')
+        try:
+            topo = ICDOTopography.objects.select_related('release', 'parent_category').get(pk=topo_id)
+        except ICDOTopography.DoesNotExist:
+            raise ValidationError('Selected ICD-O topography record does not exist.')
+        if not topo.is_selectable or topo.classification_level == ICDOTopography.LEVEL_CATEGORY:
+            raise ValidationError('Category headings cannot be assigned; select an assignable 4-character subcategory.')
+        if not topo.is_active or not topo.release.is_active or topo.release.validation_status != 'validated':
+            raise ValidationError('Retrospective coding must target an active code in a validated active terminology release.')
+        self.cleaned_data['icdo_topography'] = topo
+        return topo_id

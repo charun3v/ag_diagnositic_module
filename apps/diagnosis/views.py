@@ -1,18 +1,23 @@
 import csv
+import hashlib
+import io
 import json
 from datetime import date
 
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, JsonResponse, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
+from core.models import AuditLog
 from core.permissions import (
     can_enter_clinical,
+    can_export_identifiable,
     can_export_research,
     can_view_patients,
     capability_required,
@@ -22,6 +27,7 @@ from diagnosis.forms import (
     DiagnosisEntryForm,
     DiagnosisInactivateForm,
     DiagnosisRelationshipForm,
+    RetrospectiveCodingForm,
 )
 from diagnosis.models import (
     DiagnosisRelationship,
@@ -44,6 +50,11 @@ from terminology.models import (
     HistologyTerm,
     HistopathologyAvailability,
     ICD11Entity,
+    ICDOTopography,
+)
+from terminology.services.mapping_service import (
+    get_approved_topography_candidates,
+    get_approved_topography_for_location,
 )
 
 
@@ -85,6 +96,27 @@ def _populate_diagnosis_from_form(dx: PatientDiagnosis, form: DiagnosisEntryForm
 
     site = cd.get('primary_site')
     subsite = cd.get('anatomical_subsite')
+    icdo_topo = cd.get('icdo_topography')
+    override_reason = (cd.get('topography_override_reason') or '').strip()
+    coding_status = 'unassigned'
+
+    if category != PatientDiagnosis.CATEGORY_OTHER:
+        approved_candidates = get_approved_topography_candidates(
+            site.id if site else None,
+            subsite.id if subsite else None,
+        )
+        if icdo_topo is None:
+            # Populate ONLY from clinically approved, unambiguous local-to-official mapping
+            if len(approved_candidates) == 1:
+                icdo_topo = approved_candidates[0]
+                coding_status = 'auto_mapped'
+        else:
+            if approved_candidates and icdo_topo.id not in {c.id for c in approved_candidates}:
+                coding_status = 'overridden'
+            elif approved_candidates and len(approved_candidates) == 1 and icdo_topo.id == approved_candidates[0].id:
+                coding_status = 'auto_mapped'
+            else:
+                coding_status = 'direct_official'
     laterality = cd.get('laterality') or 'not_applicable'
     histo_term = cd.get('histology_term')
     integrated = cd.get('integrated_diagnosis', '').strip()
@@ -96,6 +128,7 @@ def _populate_diagnosis_from_form(dx: PatientDiagnosis, form: DiagnosisEntryForm
             icd11_title=ent.clean_title,
             site_name=site.site_name if site else '',
             subsite_name=subsite.subsite_name if subsite else '',
+            topography_term=icdo_topo.clean_display_term if icdo_topo else '',
             laterality=laterality,
             histology_term=histo_term.histology_term if histo_term else '',
             integrated_diagnosis=integrated,
@@ -122,6 +155,9 @@ def _populate_diagnosis_from_form(dx: PatientDiagnosis, form: DiagnosisEntryForm
         details, _ = OncologyDiagnosisDetails.objects.get_or_create(diagnosis=dx)
         details.primary_site = site
         details.anatomical_subsite = subsite
+        details.icdo_topography = icdo_topo
+        details.topography_coding_status = coding_status
+        details.topography_override_reason = override_reason if coding_status == 'overridden' else ''
         details.laterality = laterality
         details.histopathology_availability = cd.get('histopathology_availability')
         details.histology_term = histo_term
@@ -197,12 +233,16 @@ def diagnosis_create_view(request, mr_no):
 
     selected_icd11 = None
     selected_histology = None
+    selected_topography = None
     icd_id = form.data.get('icd11_entity_id') if form.is_bound else None
     if icd_id and str(icd_id).isdigit():
         selected_icd11 = ICD11Entity.objects.filter(pk=icd_id).first()
     hist_id = form.data.get('histology_term_id') if form.is_bound else None
     if hist_id and str(hist_id).isdigit():
         selected_histology = HistologyTerm.objects.select_related('histology_code__behaviour').filter(pk=hist_id).first()
+    topo_id = form.data.get('icdo_topography_id') if form.is_bound else None
+    if topo_id and str(topo_id).isdigit():
+        selected_topography = ICDOTopography.objects.select_related('release').filter(pk=topo_id).first()
 
     return render(request, 'diagnosis/diagnosis_form.html', {
         'patient': patient,
@@ -212,6 +252,7 @@ def diagnosis_create_view(request, mr_no):
         'workflow': workflow,
         'selected_icd11': selected_icd11,
         'selected_histology': selected_histology,
+        'selected_topography': selected_topography,
     })
 
 
@@ -221,6 +262,7 @@ def diagnosis_edit_view(request, diagnosis_id):
         PatientDiagnosis.objects.select_related(
             'patient', 'icd11_entity', 'diagnostic_certainty', 'clinical_status',
             'oncology_details__primary_site', 'oncology_details__anatomical_subsite',
+            'oncology_details__icdo_topography__release',
             'oncology_details__histology_term__histology_code__behaviour',
             'oncology_details__histopathology_availability', 'oncology_details__histological_grade',
         ),
@@ -279,6 +321,8 @@ def diagnosis_edit_view(request, diagnosis_id):
             initial.update({
                 'primary_site': details.primary_site_id,
                 'anatomical_subsite': details.anatomical_subsite_id,
+                'icdo_topography_id': details.icdo_topography_id,
+                'topography_override_reason': details.topography_override_reason,
                 'laterality': details.laterality,
                 'histopathology_availability': details.histopathology_availability_id,
                 'histology_term_id': details.histology_term_id,
@@ -300,6 +344,7 @@ def diagnosis_edit_view(request, diagnosis_id):
 
     selected_icd11 = dx.icd11_entity
     selected_histology = details.histology_term if details else None
+    selected_topography = details.icdo_topography if details else None
     if form.is_bound:
         icd_id = form.data.get('icd11_entity_id')
         if icd_id and str(icd_id).isdigit():
@@ -307,6 +352,9 @@ def diagnosis_edit_view(request, diagnosis_id):
         hist_id = form.data.get('histology_term_id')
         if hist_id and str(hist_id).isdigit():
             selected_histology = HistologyTerm.objects.select_related('histology_code__behaviour').filter(pk=hist_id).first()
+        topo_id = form.data.get('icdo_topography_id')
+        if topo_id and str(topo_id).isdigit():
+            selected_topography = ICDOTopography.objects.select_related('release').filter(pk=topo_id).first()
 
     return render(request, 'diagnosis/diagnosis_form.html', {
         'patient': patient,
@@ -317,6 +365,7 @@ def diagnosis_edit_view(request, diagnosis_id):
         'workflow': workflow,
         'selected_icd11': selected_icd11,
         'selected_histology': selected_histology,
+        'selected_topography': selected_topography,
     })
 
 
@@ -454,6 +503,7 @@ def diagnosis_preview_api(request):
     icd11_id = request.GET.get('icd11_entity_id')
     site_id = request.GET.get('primary_site_id')
     subsite_id = request.GET.get('anatomical_subsite_id')
+    topo_id = request.GET.get('icdo_topography_id')
     laterality = request.GET.get('laterality', '')
     hist_id = request.GET.get('histology_term_id')
     integrated = request.GET.get('integrated_diagnosis', '')
@@ -473,6 +523,11 @@ def diagnosis_preview_api(request):
         sub = AnatomicalSubsite.objects.filter(pk=subsite_id).first()
         subsite_name = sub.subsite_name if sub else ''
 
+    topo_term = ''
+    if topo_id and topo_id.isdigit():
+        tp = ICDOTopography.objects.filter(pk=topo_id).first()
+        topo_term = tp.clean_display_term if tp else ''
+
     hist_term = ''
     if hist_id and hist_id.isdigit():
         ht = HistologyTerm.objects.filter(pk=hist_id).first()
@@ -483,6 +538,7 @@ def diagnosis_preview_api(request):
         icd11_title=icd11_title,
         site_name=site_name,
         subsite_name=subsite_name,
+        topography_term=topo_term,
         laterality=laterality,
         histology_term=hist_term,
         integrated_diagnosis=integrated,
@@ -490,9 +546,129 @@ def diagnosis_preview_api(request):
     return JsonResponse({'preview': preview})
 
 
+@capability_required(can_enter_clinical)
+def diagnosis_retrospective_coding_view(request, diagnosis_id):
+    """Controlled retrospective ICD-O topography coding preserving original diagnosis date and audit history."""
+    dx = get_object_or_404(
+        PatientDiagnosis.objects.select_related('patient', 'oncology_details__icdo_topography__release'),
+        pk=diagnosis_id,
+    )
+    if not dx.is_oncological:
+        messages.error(request, 'Retrospective oncology topography coding applies only to oncological diagnoses.')
+        return redirect('diagnosis_detail', diagnosis_id=dx.diagnosis_id)
+
+    details, _ = OncologyDiagnosisDetails.objects.get_or_create(diagnosis=dx)
+    if request.method == 'POST':
+        form = RetrospectiveCodingForm(request.POST)
+        if form.is_valid():
+            before = snapshot_diagnosis_state(dx)
+            new_topo = form.cleaned_data['icdo_topography']
+            reason = form.cleaned_data['reason']
+            with transaction.atomic():
+                details.icdo_topography = new_topo
+                details.topography_coding_status = 'retrospective_corrected'
+                details.topography_override_reason = ''
+                details.full_clean()
+                details.save()
+                dx.last_modified_by = request.user
+                dx.last_modified_by_name = request.user.username
+                dx.save(update_fields=['last_modified_by', 'last_modified_by_name', 'last_modified_at'])
+                dx.refresh_from_db()
+                record_audit_diff(
+                    dx,
+                    before,
+                    snapshot_diagnosis_state(dx),
+                    user=request.user,
+                    reason=f"Retrospective coding: {reason}",
+                )
+            messages.success(request, f"Retrospective ICD-O topography updated to {new_topo.code} ({new_topo.clean_display_term}).")
+            return redirect('diagnosis_detail', diagnosis_id=dx.diagnosis_id)
+    else:
+        form = RetrospectiveCodingForm(initial={'icdo_topography_id': details.icdo_topography_id})
+
+    selected_topography = details.icdo_topography
+    if form.is_bound and form.data.get('icdo_topography_id', '').isdigit():
+        selected_topography = ICDOTopography.objects.select_related('release').filter(pk=form.data['icdo_topography_id']).first()
+
+    return render(request, 'diagnosis/diagnosis_retrospective_coding.html', {
+        'dx': dx,
+        'patient': dx.patient,
+        'details': details,
+        'form': form,
+        'selected_topography': selected_topography,
+    })
+
+
+def _pseudonymize_patient_id(raw_id: str) -> str:
+    digest = hashlib.sha256(f"{settings.SECRET_KEY}:{raw_id}".encode('utf-8')).hexdigest()[:10].upper()
+    return f"PT-{digest}"
+
+
+def _serialize_export_row(d: PatientDiagnosis, deidentified: bool) -> dict:
+    det = getattr(d, 'oncology_details', None)
+    rel = next((r for r in d.outgoing_relationships.all() if r.is_active), None)
+    topo = det.icdo_topography if det else None
+    topo_release = topo.release if topo else None
+    patient_id = _pseudonymize_patient_id(str(d.patient_id)) if deidentified else str(d.patient_id)
+    return {
+        'diagnosis_identifier': str(d.diagnosis_uid),
+        'diagnosis_id': d.diagnosis_id,
+        'patient_identifier': patient_id,
+        'export_mode': 'deidentified' if deidentified else 'identifiable',
+        'diagnosis_category': d.get_diagnosis_category_display(),
+        'icd11_code': d.selected_icd11_code,
+        'icd11_diagnosis_title': d.selected_diagnosis_term,
+        'icd11_release': d.selected_icd11_version,
+        'primary_anatomical_site': det.primary_site.site_name if (det and det.primary_site_id) else '',
+        'anatomical_subsite': det.anatomical_subsite.subsite_name if (det and det.anatomical_subsite_id) else '',
+        'icdo_topography_code': det.selected_topography_code if det else '',
+        'icdo_topography_dotless_code': (
+            topo.dotless_code if topo else (det.selected_topography_code.replace('.', '') if (det and det.selected_topography_code) else '')
+        ),
+        'icdo_topography_term': det.selected_topography_term if det else '',
+        'topography_classification_edition': (
+            f"ICD-O-{topo_release.edition} Rev.{topo_release.revision}".strip()
+            if topo_release and topo_release.edition else ''
+        ),
+        'topography_release_version': det.selected_topography_version if det else '',
+        'topography_coding_status': det.get_topography_coding_status_display() if det else '',
+        'laterality': det.get_laterality_display() if det else '',
+        'selected_histology_term': det.selected_histology_term_text if det else '',
+        'morphology_code': det.selected_morphology_code if det else '',
+        'behaviour_code': det.selected_behaviour_code if det else '',
+        'combined_morphology_behaviour': det.selected_combined_code if det else '',
+        'histology_release_version': det.selected_histology_version if det else '',
+        'histological_grade': det.histological_grade.name if (det and det.histological_grade_id) else '',
+        'histopathology_availability': (
+            det.histopathology_availability.name if (det and det.histopathology_availability_id) else ''
+        ),
+        'date_of_diagnosis': d.date_of_diagnosis.isoformat() if d.date_of_diagnosis else '',
+        'diagnostic_certainty': d.diagnostic_certainty.name,
+        'clinical_status': d.clinical_status.name,
+        'is_independent_primary_malignancy': d.is_independent_primary_malignancy,
+        'related_diagnosis_identifier': str(rel.target_diagnosis.diagnosis_uid) if rel else '',
+        'relationship_type': rel.get_relationship_type_display() if rel else '',
+    }
+
+
+EXPORT_FIELDNAMES = [
+    'diagnosis_identifier', 'diagnosis_id', 'patient_identifier', 'export_mode',
+    'diagnosis_category', 'icd11_code', 'icd11_diagnosis_title', 'icd11_release',
+    'primary_anatomical_site', 'anatomical_subsite', 'icdo_topography_code',
+    'icdo_topography_dotless_code', 'icdo_topography_term',
+    'topography_classification_edition', 'topography_release_version',
+    'topography_coding_status', 'laterality', 'selected_histology_term',
+    'morphology_code', 'behaviour_code', 'combined_morphology_behaviour',
+    'histology_release_version', 'histological_grade', 'histopathology_availability',
+    'date_of_diagnosis', 'diagnostic_certainty', 'clinical_status',
+    'is_independent_primary_malignancy', 'related_diagnosis_identifier',
+    'relationship_type',
+]
+
+
 @capability_required(can_export_research)
 def research_export_view(request):
-    """Structured clinical & cancer registry export with attribute filtering."""
+    """Structured clinical & cancer registry export with streaming CSV, de-identification, and audit logging."""
     qs = (
         PatientDiagnosis.objects.filter(is_active=True)
         .select_related(
@@ -502,25 +678,38 @@ def research_export_view(request):
             'clinical_status',
             'oncology_details__primary_site',
             'oncology_details__anatomical_subsite',
+            'oncology_details__icdo_topography__release',
+            'oncology_details__histopathology_availability',
             'oncology_details__histology_term',
             'oncology_details__histology_code',
             'oncology_details__histological_grade',
         )
-        .prefetch_related('outgoing_relationships')
+        .prefetch_related('outgoing_relationships__target_diagnosis')
+        .order_by('-date_of_diagnosis', 'diagnosis_id')
     )
 
     category = request.GET.get('category', '').strip()
     icd_code = request.GET.get('icd_code', '').strip()
+    topo_code = request.GET.get('topo_code', '').strip()
     site_id = request.GET.get('site_id', '').strip()
     status_id = request.GET.get('status_id', '').strip()
     certainty_id = request.GET.get('certainty_id', '').strip()
     primary_only = request.GET.get('primary_only') == '1'
+    mode = request.GET.get('mode', 'identifiable').strip().lower()
+    if mode not in ('identifiable', 'deidentified'):
+        mode = 'identifiable'
+    deidentified = (mode == 'deidentified')
+    if not deidentified and not can_export_identifiable(request.user):
+        raise PermissionDenied('You do not have permission to export patient-identifiable data; use deidentified mode.')
+
     fmt = request.GET.get('format', '').strip().lower()
 
     if category:
         qs = qs.filter(diagnosis_category=category)
     if icd_code:
         qs = qs.filter(selected_icd11_code__istartswith=icd_code)
+    if topo_code:
+        qs = qs.filter(oncology_details__selected_topography_code__istartswith=topo_code)
     if site_id and site_id.isdigit():
         qs = qs.filter(oncology_details__primary_site_id=int(site_id))
     if status_id and status_id.isdigit():
@@ -528,61 +717,68 @@ def research_export_view(request):
     if certainty_id and certainty_id.isdigit():
         qs = qs.filter(diagnostic_certainty_id=int(certainty_id))
 
-    records = list(qs[:2000])
-    if primary_only:
-        records = [d for d in records if d.is_independent_primary_malignancy]
-
-    rows = []
-    for d in records:
-        det = getattr(d, 'oncology_details', None)
-        rel = d.outgoing_relationships.filter(is_active=True).first()
-        rows.append({
-            'patient_identifier': d.patient_id,
-            'diagnosis_identifier': str(d.diagnosis_uid),
-            'diagnosis_id': d.diagnosis_id,
-            'diagnosis_category': d.get_diagnosis_category_display(),
-            'icd11_code': d.selected_icd11_code,
-            'icd11_diagnosis_title': d.selected_diagnosis_term,
-            'primary_anatomical_site': det.primary_site.site_name if (det and det.primary_site_id) else '',
-            'anatomical_subsite': det.anatomical_subsite.subsite_name if (det and det.anatomical_subsite_id) else '',
-            'laterality': det.get_laterality_display() if det else '',
-            'selected_histology_term': det.selected_histology_term_text if det else '',
-            'morphology_code': det.selected_morphology_code if det else '',
-            'behaviour_code': det.selected_behaviour_code if det else '',
-            'histological_grade': det.histological_grade.name if (det and det.histological_grade_id) else '',
-            'date_of_diagnosis': d.date_of_diagnosis.isoformat() if d.date_of_diagnosis else '',
-            'diagnostic_certainty': d.diagnostic_certainty.name,
-            'clinical_status': d.clinical_status.name,
-            'is_independent_primary_malignancy': d.is_independent_primary_malignancy,
-            'related_diagnosis_identifier': str(rel.target_diagnosis.diagnosis_uid) if rel else '',
-            'relationship_type': rel.get_relationship_type_display() if rel else '',
-            'terminology_source_version': ' | '.join(filter(None, [d.selected_icd11_version, det.selected_histology_version if det else ''])),
-        })
+    def iter_filtered():
+        for d in qs.iterator(chunk_size=500):
+            if primary_only and not d.is_independent_primary_malignancy:
+                continue
+            yield _serialize_export_row(d, deidentified=deidentified)
 
     if fmt == 'csv':
-        response = HttpResponse(content_type='text/csv')
-        response['Content-Disposition'] = 'attachment; filename="oncology_diagnoses_export.csv"'
-        fieldnames = list(rows[0].keys()) if rows else [
-            'patient_identifier', 'diagnosis_identifier', 'diagnosis_category',
-            'icd11_code', 'icd11_diagnosis_title', 'primary_anatomical_site',
-            'anatomical_subsite', 'laterality', 'selected_histology_term',
-            'morphology_code', 'behaviour_code', 'histological_grade',
-            'date_of_diagnosis', 'diagnostic_certainty', 'clinical_status',
-            'is_independent_primary_malignancy', 'related_diagnosis_identifier',
-            'relationship_type', 'terminology_source_version',
-        ]
-        writer = csv.DictWriter(response, fieldnames=fieldnames)
-        writer.writeheader()
-        for r in rows:
-            writer.writerow(r)
+        exported_count = 0
+
+        def csv_stream():
+            nonlocal exported_count
+            buf = io.StringIO()
+            writer = csv.DictWriter(buf, fieldnames=EXPORT_FIELDNAMES)
+            writer.writeheader()
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+            for row in iter_filtered():
+                exported_count += 1
+                writer.writerow(row)
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate(0)
+            AuditLog.objects.create(
+                username=request.user.username,
+                full_name=request.user.get_full_name(),
+                action='EXPORT',
+                table_affected='dx_patient_diagnosis',
+                record_ref=f"csv:{mode}",
+                notes=f"Exported {exported_count} diagnosis record(s) [filters: cat={category}, icd={icd_code}, topo={topo_code}, primary_only={primary_only}]",
+            )
+
+        response = StreamingHttpResponse(csv_stream(), content_type='text/csv')
+        fname = f"oncology_diagnoses_{mode}.csv"
+        response['Content-Disposition'] = f'attachment; filename="{fname}"'
         return response
 
     if fmt == 'json':
-        return JsonResponse({'count': len(rows), 'results': rows})
+        results = list(iter_filtered())
+        AuditLog.objects.create(
+            username=request.user.username,
+            full_name=request.user.get_full_name(),
+            action='EXPORT',
+            table_affected='dx_patient_diagnosis',
+            record_ref=f"json:{mode}",
+            notes=f"Exported {len(results)} diagnosis record(s) [filters: cat={category}, icd={icd_code}, topo={topo_code}, primary_only={primary_only}]",
+        )
+        return JsonResponse({'count': len(results), 'mode': mode, 'results': results})
+
+    # Preview page: compute exact total count without truncating export, preview first 200 rows
+    total_count = 0
+    preview_rows = []
+    for row in iter_filtered():
+        total_count += 1
+        if len(preview_rows) < 200:
+            preview_rows.append(row)
 
     return render(request, 'diagnosis/research_export.html', {
-        'rows': rows[:200],
-        'total_count': len(rows),
+        'rows': preview_rows,
+        'total_count': total_count,
+        'mode': mode,
+        'can_identifiable': can_export_identifiable(request.user),
         'categories': PatientDiagnosis.CATEGORY_CHOICES,
         'sites': AnatomicalSite.objects.filter(is_active=True),
         'statuses': ClinicalStatus.objects.filter(is_active=True),
@@ -590,9 +786,11 @@ def research_export_view(request):
         'filters': {
             'category': category,
             'icd_code': icd_code,
+            'topo_code': topo_code,
             'site_id': site_id,
             'status_id': status_id,
             'certainty_id': certainty_id,
             'primary_only': primary_only,
+            'mode': mode,
         },
     })

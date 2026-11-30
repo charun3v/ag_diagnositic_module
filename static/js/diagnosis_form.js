@@ -183,6 +183,15 @@
         const secIcdCode = document.getElementById('sec-icd11-code');
         const secIcdVer = document.getElementById('sec-icd11-version');
         const secHistCode = document.getElementById('sec-histology-code');
+        const secTopoCode = document.getElementById('sec-topo-code');
+        const roTopoCode = document.getElementById('ro-topography-code');
+        const roTopoVer = document.getElementById('ro-topography-version');
+        const topoHiddenEl = document.getElementById('id_icdo_topography_id');
+        const topoStatusHint = document.getElementById('topo-mapping-status');
+        const topoCandidatesBox = document.getElementById('topo-mapping-candidates');
+        const overrideBox = document.getElementById('field-topo-override');
+        let topoManualOverride = Boolean(topoHiddenEl && topoHiddenEl.value);
+        let currentApprovedIds = [];
 
         let previewTouched = false;
         if (previewEl && previewEl.value.trim()) {
@@ -199,6 +208,7 @@
                 icd11_entity_id: document.getElementById('id_icd11_entity_id')?.value || '',
                 primary_site_id: siteEl?.value || '',
                 anatomical_subsite_id: subsiteEl?.value || '',
+                icdo_topography_id: topoHiddenEl?.value || '',
                 laterality: lateralityEl?.value || '',
                 histology_term_id: document.getElementById('id_histology_term_id')?.value || '',
                 integrated_diagnosis: integratedEl?.value || '',
@@ -275,6 +285,100 @@
             },
         });
 
+        // 2b. Official ICD-O Topography Autocomplete
+        const topoAc = initAutocomplete({
+            inputId: 'topography-search-input',
+            resultsId: 'topography-search-results',
+            hiddenId: 'id_icdo_topography_id',
+            chipId: 'topography-selected-chip',
+            endpoint: '/terminology/api/topography/search/',
+            renderItem: (item) => {
+                const matchTag = item.matched_term ? ` <span class="dx-badge">Term: ${escapeHtml(item.matched_term)}</span>` : '';
+                const pLabel = item.parent_code ? `${escapeHtml(item.parent_code)} ${escapeHtml(item.parent_term)}` : '';
+                return `<div class="ac-title"><strong>${escapeHtml(item.code)}</strong> — ${escapeHtml(item.clean_display_term)} ${matchTag}</div>
+                        <div class="ac-meta">${pLabel} &bull; ${escapeHtml(item.release_version)}</div>`;
+            },
+            renderChip: (item) => {
+                return `<div><strong>${escapeHtml(item.code)}</strong> — ${escapeHtml(item.clean_display_term)}</div>
+                        <button type="button" class="btn-access btn-sm" data-clear-ac>Clear</button>`;
+            },
+            onSelect: (item) => {
+                topoManualOverride = true;
+                if (roTopoCode) roTopoCode.value = item.code || '';
+                if (roTopoVer) roTopoVer.value = item.release_version || '';
+                if (secTopoCode) secTopoCode.textContent = item.code || '—';
+                if (overrideBox) {
+                    const needsOverride = currentApprovedIds.length > 0 && !currentApprovedIds.includes(Number(item.id));
+                    overrideBox.style.display = needsOverride ? '' : 'none';
+                }
+                refreshPreview();
+            },
+            onClear: () => {
+                topoManualOverride = false;
+                if (roTopoCode) roTopoCode.value = '';
+                if (roTopoVer) roTopoVer.value = '';
+                if (secTopoCode) secTopoCode.textContent = '—';
+                if (overrideBox) overrideBox.style.display = 'none';
+                refreshPreview();
+            },
+        });
+
+        function checkApprovedTopographyMapping(clearStale) {
+            if (!siteEl || !topoAc) return;
+            const sId = siteEl.value || '';
+            const subId = subsiteEl ? subsiteEl.value : '';
+            if (!sId && !subId) {
+                currentApprovedIds = [];
+                if (topoCandidatesBox) topoCandidatesBox.innerHTML = '';
+                if (topoStatusHint) topoStatusHint.textContent = '';
+                if (clearStale) topoAc.clearSelection();
+                return;
+            }
+            fetch(`/terminology/api/topography/mapping-lookup/?site_id=${encodeURIComponent(sId)}&subsite_id=${encodeURIComponent(subId)}`, { credentials: 'same-origin' })
+                .then((r) => r.json())
+                .then((data) => {
+                    const cands = data.approved_candidates || [];
+                    currentApprovedIds = cands.map((c) => Number(c.id));
+                    if (topoCandidatesBox) topoCandidatesBox.innerHTML = '';
+
+                    if (clearStale && topoHiddenEl && topoHiddenEl.value) {
+                        const currId = Number(topoHiddenEl.value);
+                        if (!currentApprovedIds.includes(currId)) {
+                            topoAc.clearSelection();
+                        }
+                    }
+
+                    if (data.approved_topography) {
+                        if (!topoManualOverride || !topoHiddenEl.value) {
+                            topoAc.selectItem(data.approved_topography);
+                            topoManualOverride = false;
+                        }
+                        if (topoStatusHint) topoStatusHint.textContent = 'Approved local-to-ICD-O mapping applied.';
+                    } else if (cands.length > 1) {
+                        if (topoStatusHint) topoStatusHint.textContent = 'Multiple approved ICD-O candidates exist — select one explicitly:';
+                        if (topoCandidatesBox) {
+                            cands.forEach((cand) => {
+                                const btn = document.createElement('button');
+                                btn.type = 'button';
+                                btn.className = 'btn-access btn-sm';
+                                btn.textContent = `${cand.code} — ${cand.clean_display_term}`;
+                                btn.addEventListener('click', () => topoAc.selectItem(cand));
+                                topoCandidatesBox.appendChild(btn);
+                            });
+                        }
+                    } else if (data.has_unapproved_mapping) {
+                        if (topoStatusHint) topoStatusHint.textContent = 'Local mapping is pending review (not auto-applied). Search official ICD-O code directly if known.';
+                    } else {
+                        if (topoStatusHint) topoStatusHint.textContent = 'No approved local mapping; search official ICD-O code directly if needed.';
+                    }
+                    if (overrideBox && topoHiddenEl) {
+                        const needsOverride = currentApprovedIds.length > 0 && topoHiddenEl.value && !currentApprovedIds.includes(Number(topoHiddenEl.value));
+                        overrideBox.style.display = needsOverride ? '' : 'none';
+                    }
+                })
+                .catch(() => {});
+        }
+
         // 3. Dependent local anatomical subsites + laterality applicability
         function loadSubsites(siteId, preserveVal) {
             if (!subsiteEl) return;
@@ -312,12 +416,21 @@
         }
 
         if (siteEl) {
-            siteEl.addEventListener('change', () => loadSubsites(siteEl.value, ''));
+            siteEl.addEventListener('change', () => {
+                loadSubsites(siteEl.value, '');
+                checkApprovedTopographyMapping(true);
+            });
             if (siteEl.value) {
                 loadSubsites(siteEl.value, subsiteEl ? subsiteEl.value : '');
+                checkApprovedTopographyMapping(false);
             }
         }
-        if (subsiteEl) subsiteEl.addEventListener('change', refreshPreview);
+        if (subsiteEl) {
+            subsiteEl.addEventListener('change', () => {
+                refreshPreview();
+                checkApprovedTopographyMapping(true);
+            });
+        }
         if (lateralityEl) lateralityEl.addEventListener('change', refreshPreview);
         if (integratedEl) integratedEl.addEventListener('input', refreshPreview);
 
@@ -487,6 +600,86 @@
             });
             if (closeTreeBtn) {
                 closeTreeBtn.addEventListener('click', () => { modal.style.display = 'none'; });
+            }
+        }
+
+        // 7. Optional ICD-O Topography Hierarchical Browser Modal
+        const topoModal = document.getElementById('topo-tree-modal');
+        const openTopoBtn = document.getElementById('open-topo-tree-btn');
+        const closeTopoBtn = document.getElementById('close-topo-tree-btn');
+        const topoTreeContainer = document.getElementById('topo-tree-container');
+
+        function loadTopoTree(parentId, targetContainer) {
+            const url = parentId ? `/terminology/api/topography/tree/?parent_id=${parentId}` : '/terminology/api/topography/tree/';
+            fetch(url, { credentials: 'same-origin' })
+                .then((r) => r.json())
+                .then((data) => {
+                    targetContainer.innerHTML = '';
+                    (data.nodes || []).forEach((node) => {
+                        const row = document.createElement('div');
+                        row.className = 'tree-node-row';
+                        row.style.marginLeft = parentId ? '18px' : '0';
+
+                        if (node.has_children) {
+                            const expBtn = document.createElement('button');
+                            expBtn.type = 'button';
+                            expBtn.className = 'btn-access btn-sm';
+                            expBtn.textContent = '+';
+                            const childBox = document.createElement('div');
+                            childBox.style.display = 'none';
+                            let loaded = false;
+                            expBtn.addEventListener('click', () => {
+                                const opening = childBox.style.display === 'none';
+                                childBox.style.display = opening ? 'block' : 'none';
+                                expBtn.textContent = opening ? '−' : '+';
+                                if (opening && !loaded) {
+                                    loaded = true;
+                                    loadTopoTree(node.id, childBox);
+                                }
+                            });
+                            row.appendChild(expBtn);
+
+                            const label = document.createElement('span');
+                            label.style.flex = '1';
+                            label.innerHTML = `<strong>${escapeHtml(node.code)}</strong> — ${escapeHtml(node.clean_display_term)} <span class="help-hint">(Category — non-selectable)</span>`;
+                            row.appendChild(label);
+
+                            targetContainer.appendChild(row);
+                            targetContainer.appendChild(childBox);
+                        } else {
+                            const label = document.createElement('span');
+                            label.style.flex = '1';
+                            label.innerHTML = `<strong>${escapeHtml(node.code)}</strong> — ${escapeHtml(node.clean_display_term)}`;
+                            row.appendChild(label);
+
+                            if (node.is_selectable) {
+                                const selBtn = document.createElement('button');
+                                selBtn.type = 'button';
+                                selBtn.className = 'btn-access btn-primary-action btn-sm';
+                                selBtn.textContent = 'Select';
+                                selBtn.addEventListener('click', () => {
+                                    if (topoAc) topoAc.selectItem(node);
+                                    if (topoModal) topoModal.style.display = 'none';
+                                });
+                                row.appendChild(selBtn);
+                            }
+                            targetContainer.appendChild(row);
+                        }
+                    });
+                });
+        }
+
+        if (openTopoBtn && topoModal && topoTreeContainer) {
+            let topoLoaded = false;
+            openTopoBtn.addEventListener('click', () => {
+                topoModal.style.display = 'block';
+                if (!topoLoaded) {
+                    topoLoaded = true;
+                    loadTopoTree(null, topoTreeContainer);
+                }
+            });
+            if (closeTopoBtn) {
+                closeTopoBtn.addEventListener('click', () => { topoModal.style.display = 'none'; });
             }
         }
     });

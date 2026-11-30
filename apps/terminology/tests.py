@@ -14,7 +14,9 @@ from diagnosis.models import PatientDiagnosis
 from patients.models import Patient
 from terminology.models import (
     AnatomicalSite,
+    AnatomicalSiteMapping,
     AnatomicalSubsite,
+    AnatomicalSubsiteMapping,
     ClinicalStatus,
     DiagnosticCertainty,
     HistologyAlias,
@@ -22,10 +24,19 @@ from terminology.models import (
     HistologyTerm,
     ICD11Entity,
     ICD11Synonym,
+    ICDOTopography,
+    ICDOTopographyTerm,
     TerminologyImportHistory,
+    TerminologyRelease,
 )
 from terminology.services.importers import import_histology_workbook, import_icd11_workbook
+from terminology.services.mapping_service import (
+    get_approved_topography_for_location,
+    propose_local_to_icdo_mappings,
+    seed_topography_aliases_and_variants,
+)
 from terminology.services.reference_seeder import ensure_reference_lookups
+from terminology.services.topography_importer import import_icdo_topography_file
 
 
 def _write_minimal_xlsx(path: Path, sheet_name: str, rows: list[list]):
@@ -285,3 +296,165 @@ class TerminologyImportAndSearchTests(TestCase):
         r_sub = self.client.get(reverse('api_anatomical_subsites'), {'site_id': breast.id}).json()
         self.assertTrue(r_sub['laterality_applicable'])
         self.assertTrue(any(s['subsite_name'] == 'Upper outer quadrant' for s in r_sub['subsites']))
+
+
+class ICDOTopographyPhase2Tests(TestCase):
+    def setUp(self):
+        ensure_reference_lookups()
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.tmpdir.name)
+        self.user = User.objects.create_user('topo_admin', password='pw123')
+        role = Role.objects.create(role_id=11, role_name='TopoAdmin', cap_manage_terminology=True, cap_view_patients=True)
+        UserProfile.objects.create(user=self.user, role=role)
+        self.client = Client()
+        self.client.force_login(self.user)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _write_sample_csv(self, path: Path):
+        lines = [
+            'code,parent_code,preferred_term,printed_page',
+            'C01.9,C01,"Base of tongue, NOS",33',
+            'C15.1,C15,Thoracic esophagus,35',
+            'C50.4,C50,Upper-outer quadrant of breast,45',
+            'C50.9,C50,"Breast, NOS",45',
+            'C71.7,C71,Brain stem,48',
+        ]
+        path.write_text('\n'.join(lines), encoding='utf-8')
+
+    def test_icdo_topography_import_csv_dry_run_repeat_and_validation(self):
+        csv_path = self.tmp / 'topo.csv'
+        self._write_sample_csv(csv_path)
+
+        dry = import_icdo_topography_file(csv_path, dry_run=True)
+        self.assertEqual(dry.status, 'dry_run')
+        self.assertEqual(ICDOTopography.objects.count(), 0)
+
+        live = import_icdo_topography_file(csv_path, dry_run=False)
+        self.assertEqual(live.status, 'completed')
+        self.assertEqual(ICDOTopography.objects.filter(classification_level='category').count(), 4)
+        self.assertEqual(ICDOTopography.objects.filter(is_selectable=True).count(), 5)
+        rel = TerminologyRelease.objects.get(classification_system='ICD-O-Topography', release_version='ICD-O-3 Rev.1 (2013)')
+        self.assertTrue(rel.is_default)
+        self.assertEqual(rel.validation_status, 'validated')
+
+        # Repeat import idempotent
+        rep = import_icdo_topography_file(csv_path, dry_run=False)
+        self.assertEqual(rep.imported_count, 0)
+        self.assertEqual(rep.updated_count, 0)
+        self.assertEqual(rep.skipped_count, 9)
+
+        # Invalid file rolls back cleanly
+        bad_csv = self.tmp / 'bad_topo.csv'
+        bad_csv.write_text('code,parent_code,preferred_term,printed_page\nC50.4,C34,Mismatch,45\n', encoding='utf-8')
+        bad = import_icdo_topography_file(bad_csv, release_version='BadRel')
+        self.assertEqual(bad.status, 'failed')
+        self.assertEqual(TerminologyRelease.objects.filter(release_version='BadRel').count(), 0)
+
+    def test_topography_search_aliases_tree_and_mapping_governance(self):
+        csv_path = self.tmp / 'topo.csv'
+        self._write_sample_csv(csv_path)
+        import_icdo_topography_file(csv_path, dry_run=False)
+        seed_topography_aliases_and_variants()
+        propose_local_to_icdo_mappings()
+
+        # Search by dotted, dotless, spelling variant, and abbreviation; category heading C50 excluded
+        r_dot = self.client.get(reverse('api_topography_search'), {'q': 'C50.4'}).json()
+        self.assertEqual(r_dot['results'][0]['code'], 'C50.4')
+
+        r_dotless = self.client.get(reverse('api_topography_search'), {'q': 'C504'}).json()
+        self.assertEqual(r_dotless['results'][0]['code'], 'C50.4')
+
+        r_abbr = self.client.get(reverse('api_topography_search'), {'q': 'UOQ'}).json()
+        self.assertEqual(r_abbr['results'][0]['code'], 'C50.4')
+
+        r_uk = self.client.get(reverse('api_topography_search'), {'q': 'oesophagus'}).json()
+        self.assertEqual(r_uk['results'][0]['code'], 'C15.1')
+
+        r_cat = self.client.get(reverse('api_topography_search'), {'q': 'C50'}).json()
+        self.assertTrue(all(x['code'] != 'C50' for x in r_cat['results']))
+
+        # Tree API
+        tree_cats = self.client.get(reverse('api_topography_tree')).json()
+        c50_node = next(n for n in tree_cats['nodes'] if n['code'] == 'C50')
+        self.assertFalse(c50_node['is_selectable'])
+        tree_subs = self.client.get(reverse('api_topography_tree'), {'parent_id': c50_node['id']}).json()
+        self.assertTrue(all(n['is_selectable'] for n in tree_subs['nodes']))
+
+        # Governance: suggested mapping does NOT auto-populate until explicitly approved
+        breast = AnatomicalSite.objects.get(site_name='Breast')
+        uoq = AnatomicalSubsite.objects.get(anatomical_site=breast, subsite_name='Upper outer quadrant')
+        self.assertIsNone(get_approved_topography_for_location(breast.id, uoq.id))
+
+        # Approving a category heading via admin view is blocked
+        site_map = AnatomicalSiteMapping.objects.get(local_site=breast)
+        self.client.post(reverse('terminology_topography_mappings'), {
+            'kind': 'site',
+            'mapping_id': site_map.id,
+            'topography_code': 'C50',
+            'mapping_relationship': 'broader',
+            'mapping_status': 'approved',
+        })
+        site_map.refresh_from_db()
+        self.assertNotEqual(site_map.mapping_status, 'approved')
+
+        # Approving assignable subsite C50.4 succeeds and resolves via lookup
+        sub_map = AnatomicalSubsiteMapping.objects.get(local_subsite=uoq)
+        self.client.post(reverse('terminology_topography_mappings'), {
+            'kind': 'subsite',
+            'mapping_id': sub_map.id,
+            'topography_code': 'C50.4',
+            'mapping_relationship': 'exact',
+            'mapping_status': 'approved',
+        })
+        resolved = get_approved_topography_for_location(breast.id, uoq.id)
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved.code, 'C50.4')
+
+        # Bulk approval only approves explicitly selected rows with valid assignable codes
+        loq = AnatomicalSubsite.objects.get(anatomical_site=breast, subsite_name='Lower outer quadrant')
+        loq_map = AnatomicalSubsiteMapping.objects.get(local_subsite=loq)
+        loq_map.topography = ICDOTopography.objects.get(code='C50.9')
+        loq_map.save()
+        self.client.post(reverse('terminology_topography_mappings'), {
+            'action': 'bulk_approve',
+            'selected_mapping': [f'subsite:{loq_map.id}'],
+        })
+        loq_map.refresh_from_db()
+        self.assertEqual(loq_map.mapping_status, 'approved')
+        # Unselected suggested mapping must remain unapproved
+        uiq = AnatomicalSubsite.objects.get(anatomical_site=breast, subsite_name='Upper inner quadrant')
+        self.assertNotEqual(AnatomicalSubsiteMapping.objects.get(local_subsite=uiq).mapping_status, 'approved')
+
+    def test_one_to_many_mappings_and_new_release_blocks_outdated_mappings(self):
+        csv_path = self.tmp / 'topo.csv'
+        self._write_sample_csv(csv_path)
+        import_icdo_topography_file(csv_path, dry_run=False, release_version='ICD-O-3 Rev.1 (2013)')
+        propose_local_to_icdo_mappings()
+
+        breast = AnatomicalSite.objects.get(site_name='Breast')
+        uoq = AnatomicalSubsite.objects.get(anatomical_site=breast, subsite_name='Upper outer quadrant')
+        c504 = ICDOTopography.objects.get(code='C50.4')
+        c509 = ICDOTopography.objects.get(code='C50.9')
+
+        # 1-to-many approved candidates -> does NOT arbitrarily pick one
+        m1 = AnatomicalSubsiteMapping.objects.get(local_subsite=uoq)
+        m1.topography = c504
+        m1.mapping_status = 'approved'
+        m1.save()
+        AnatomicalSubsiteMapping.objects.create(
+            local_subsite=uoq, topography=c509, release=c509.release,
+            mapping_relationship='related', mapping_status='approved',
+        )
+        self.assertIsNone(get_approved_topography_for_location(breast.id, uoq.id))
+
+        # Remove second mapping so m1 is unambiguous again
+        AnatomicalSubsiteMapping.objects.filter(local_subsite=uoq, topography=c509).delete()
+        self.assertEqual(get_approved_topography_for_location(breast.id, uoq.id).code, 'C50.4')
+
+        # Activate a new default release -> outdated mapping linked to old release must NOT auto-apply
+        csv_v2 = self.tmp / 'topo_v2.csv'
+        self._write_sample_csv(csv_v2)
+        import_icdo_topography_file(csv_v2, dry_run=False, release_version='ICD-O-4 Test', activate_default=True)
+        self.assertIsNone(get_approved_topography_for_location(breast.id, uoq.id))

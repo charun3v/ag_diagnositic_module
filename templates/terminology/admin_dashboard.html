@@ -9,6 +9,9 @@
         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
             <a href="{% url 'terminology_search' %}" class="btn-access btn-sm">🔍 Search Terminology</a>
             <a href="{% url 'icd11_browser' %}" class="btn-access btn-sm">🌳 ICD-11 Hierarchy</a>
+            <a href="{% url 'topography_browser' %}" class="btn-access btn-sm">📍 ICD-O Topography</a>
+            <a href="{% url 'terminology_releases_manage' %}" class="btn-access btn-sm">🗂️ Releases</a>
+            <a href="{% url 'terminology_topography_mappings' %}" class="btn-access btn-sm">🔀 Local-to-ICD-O Mappings</a>
             <a href="{% url 'terminology_synonyms_manage' %}" class="btn-access btn-sm">🏷️ Synonyms &amp; Aliases</a>
             <a href="{% url 'terminology_sites_manage' %}" class="btn-access btn-sm">📍 Local Sites &amp; Subsites</a>
             <a href="{% url 'terminology_lookups_manage' %}" class="btn-access btn-sm">📋 Reference Tables</a>
@@ -46,6 +49,18 @@
                 </div>
             </div>
             <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>ICD-O Topography (Phase 2)</span></div>
+                <div class="access-panel-body">
+                    <div>Anatomical Categories: <strong>{{ topo_cat_count }}</strong></div>
+                    <div>Assignable Topography Codes: <strong>{{ topo_sel_count }}</strong></div>
+                    <div>Validated Terms &amp; Aliases: <strong>{{ topo_term_count }}</strong></div>
+                    <div>Local Mappings: <strong>{{ approved_mapping_count }}</strong> approved / <strong>{{ pending_mapping_count }}</strong> pending</div>
+                    <div style="margin-top:8px;">
+                        <a href="{% url 'terminology_topography_mappings' %}" class="btn-access btn-sm">Review Mappings</a>
+                    </div>
+                </div>
+            </div>
+            <div class="access-panel" style="margin:0;">
                 <div class="access-panel-header"><span>Local Anatomical Reference (Phase 1)</span></div>
                 <div class="access-panel-body">
                     <div>Active Local Sites: <strong>{{ site_count }}</strong></div>
@@ -70,11 +85,12 @@
                     <select name="terminology_type" id="id_term_type" class="form-control">
                         <option value="icd11">ICD-11 MMS SimpleTabulation (.xlsx)</option>
                         <option value="histology">Histopathology ICD-O-3 (.xlsx)</option>
+                        <option value="icdo_topography">ICD-O Topography (.xlsx or .csv)</option>
                     </select>
                 </div>
                 <div class="form-field">
-                    <label for="id_workbook_file">Workbook File (.xlsx)</label>
-                    <input type="file" name="workbook_file" id="id_workbook_file" accept=".xlsx" class="form-control" required>
+                    <label for="id_workbook_file">Workbook / CSV File (.xlsx, .csv)</label>
+                    <input type="file" name="workbook_file" id="id_workbook_file" accept=".xlsx,.csv" class="form-control" required>
                 </div>
                 <div class="form-field">
                     <label for="id_source_version">Source Version Override (optional)</label>

@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+
+{% block title %}Terminology Releases — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🗂️ Versioned Terminology Releases</span>
+        <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Terminology Admin</a>
+    </div>
+    <div class="access-panel-body">
+        <p class="help-hint">Historical terminology releases are preserved without overwriting existing patient diagnoses. Only validated releases can be set as default.</p>
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>System</th>
+                    <th>Edition / Rev</th>
+                    <th>Release Version</th>
+                    <th>Year</th>
+                    <th>Source / Type</th>
+                    <th>Validation</th>
+                    <th>Active</th>
+                    <th>Default</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for r in releases %}
+                <tr>
+                    <td><strong>{{ r.get_classification_system_display }}</strong></td>
+                    <td>Ed.{{ r.edition|default:'-' }} / {{ r.revision|default:'-' }}</td>
+                    <td><code>{{ r.release_version }}</code></td>
+                    <td>{{ r.release_year|default:'-' }}</td>
+                    <td>{{ r.source_organisation }} — {{ r.source_type|default:r.source_filename }}</td>
+                    <td><span class="dx-badge">{{ r.get_validation_status_display }}</span></td>
+                    <td>{% if r.is_active %}Active{% else %}Inactive{% endif %}</td>
+                    <td>{% if r.is_default %}<span class="dx-badge status-active">Default</span>{% else %}-{% endif %}</td>
+                    <td style="display:flex; gap:4px;">
+                        <form method="post">{% csrf_token %}<input type="hidden" name="release_id" value="{{ r.id }}"><input type="hidden" name="action" value="set_default"><button class="btn-access btn-sm">Set Default</button></form>
+                        <form method="post">{% csrf_token %}<input type="hidden" name="release_id" value="{{ r.id }}"><input type="hidden" name="action" value="toggle_active"><button class="btn-access btn-sm">Toggle Active</button></form>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="9">No terminology releases registered.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

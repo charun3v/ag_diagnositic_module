@@ -7,7 +7,7 @@ from django.core.exceptions import ValidationError
 from django.test import Client, TestCase
 from django.urls import reverse
 
-from core.models import Role, UserProfile
+from core.models import AuditLog, Role, UserProfile
 from diagnosis.models import (
     DiagnosisAuditHistory,
     DiagnosisRelationship,
@@ -19,7 +19,9 @@ from diagnosis.models import (
 from patients.models import Patient
 from terminology.models import (
     AnatomicalSite,
+    AnatomicalSiteMapping,
     AnatomicalSubsite,
+    AnatomicalSubsiteMapping,
     BasisOfDiagnosis,
     ClinicalStatus,
     DiagnosticCertainty,
@@ -27,9 +29,12 @@ from terminology.models import (
     HistologyTerm,
     HistopathologyAvailability,
     ICD11Entity,
+    ICDOTopography,
+    TerminologyRelease,
 )
 from terminology.services.importers import import_histology_workbook, import_icd11_workbook
 from terminology.services.reference_seeder import ensure_reference_lookups
+from terminology.services.topography_importer import import_icdo_topography_file
 from terminology.tests import ICD11_HEADERS, _write_minimal_xlsx
 
 
@@ -368,10 +373,299 @@ class DiagnosisWorkflowAndSecurityTests(TestCase):
         # Clinician CAN export research CSV
         resp_csv = self.client.get(reverse('diagnosis_research_export'), {'format': 'csv'})
         self.assertEqual(resp_csv.status_code, 200)
-        self.assertIn('diagnosis_identifier', resp_csv.content.decode())
+        csv_text = b''.join(resp_csv.streaming_content).decode('utf-8')
+        self.assertIn('diagnosis_identifier', csv_text)
 
         # Viewer can view patient, cannot create diagnosis, cannot export research
         self.client.force_login(self.viewer)
         self.assertEqual(self.client.get(reverse('patient_detail', args=[self.patient_a.mr_no])).status_code, 200)
         self.assertEqual(self.client.get(reverse('diagnosis_choose_category', args=[self.patient_a.mr_no])).status_code, 403)
         self.assertEqual(self.client.get(reverse('diagnosis_research_export')).status_code, 403)
+
+    def test_icdo_topography_assignment_category_rejection_audit_and_export(self):
+        topo_csv = Path(self.tmpdir.name) / 'topo_dx.csv'
+        topo_csv.write_text(
+            'code,parent_code,preferred_term,printed_page\n'
+            'C50.4,C50,Upper-outer quadrant of breast,45\n'
+            'C50.9,C50,"Breast, NOS",45\n',
+            encoding='utf-8',
+        )
+        import_icdo_topography_file(topo_csv, dry_run=False)
+
+        c50_cat = ICDOTopography.objects.get(code='C50')
+        c504 = ICDOTopography.objects.get(code='C50.4')
+        c509 = ICDOTopography.objects.get(code='C50.9')
+
+        breast = AnatomicalSite.objects.get(site_name='Breast')
+        uoq = AnatomicalSubsite.objects.get(anatomical_site=breast, subsite_name='Upper outer quadrant')
+        icd_breast = ICD11Entity.objects.get(code='2C61.0')
+        confirmed = DiagnosticCertainty.objects.get(code='confirmed')
+        active = ClinicalStatus.objects.get(code='active')
+        avail = HistopathologyAvailability.objects.get(code='available')
+        hist_nst = HistologyTerm.objects.get(histology_code__combined_code='8500/3')
+
+        # 1. Category heading C50 must be rejected as patient topography
+        resp_bad = self.client.post(
+            reverse('diagnosis_create', args=[self.patient_a.mr_no]),
+            {
+                'diagnosis_category': 'solid_tumour',
+                'icd11_entity_id': icd_breast.id,
+                'primary_site': breast.id,
+                'anatomical_subsite': uoq.id,
+                'icdo_topography_id': c50_cat.id,
+                'laterality': 'left',
+                'date_of_diagnosis': '2026-11-10',
+                'date_precision': 'exact',
+                'diagnostic_certainty': confirmed.id,
+                'clinical_status': active.id,
+            },
+        )
+        self.assertEqual(resp_bad.status_code, 200)
+        self.assertEqual(PatientDiagnosis.objects.filter(patient=self.patient_a).count(), 0)
+
+        # 2. Unapproved mapping does NOT auto-populate topography
+        AnatomicalSubsiteMapping.objects.create(
+            local_subsite=uoq, topography=c504, mapping_relationship='exact', mapping_status='suggested'
+        )
+        resp_unapproved = self.client.post(
+            reverse('diagnosis_create', args=[self.patient_a.mr_no]),
+            {
+                'diagnosis_category': 'solid_tumour',
+                'icd11_entity_id': icd_breast.id,
+                'primary_site': breast.id,
+                'anatomical_subsite': uoq.id,
+                'laterality': 'left',
+                'histopathology_availability': avail.id,
+                'histology_term_id': hist_nst.id,
+                'date_of_diagnosis': '2026-11-10',
+                'date_precision': 'exact',
+                'diagnostic_certainty': confirmed.id,
+                'clinical_status': active.id,
+            },
+        )
+        self.assertEqual(resp_unapproved.status_code, 302)
+        dx = PatientDiagnosis.objects.get(patient=self.patient_a)
+        self.assertIsNone(dx.oncology_details.icdo_topography)
+
+        # 3. Direct assignment & edit audit trail
+        self.client.post(
+            reverse('diagnosis_edit', args=[dx.diagnosis_id]),
+            {
+                'diagnosis_category': 'solid_tumour',
+                'icd11_entity_id': icd_breast.id,
+                'primary_site': breast.id,
+                'anatomical_subsite': uoq.id,
+                'icdo_topography_id': c504.id,
+                'laterality': 'left',
+                'histopathology_availability': avail.id,
+                'histology_term_id': hist_nst.id,
+                'date_of_diagnosis': '2026-11-10',
+                'date_precision': 'exact',
+                'diagnostic_certainty': confirmed.id,
+                'clinical_status': active.id,
+                'modification_reason': 'Added verified ICD-O topography C50.4',
+            },
+        )
+        dx.refresh_from_db()
+        self.assertEqual(dx.oncology_details.selected_topography_code, 'C50.4')
+        self.assertTrue(DiagnosisAuditHistory.objects.filter(diagnosis=dx, modified_field='icdo_topography').exists())
+
+        # 4. Research export includes icdo_topography_code & filters by topo_code
+        csv_resp = self.client.get(reverse('diagnosis_research_export'), {'topo_code': 'C50', 'format': 'csv'})
+        body = b''.join(csv_resp.streaming_content).decode('utf-8')
+        self.assertIn('icdo_topography_code', body)
+        self.assertIn('C50.4', body)
+
+        # 5. Approved unambiguous mapping auto-populates new diagnosis
+        AnatomicalSubsiteMapping.objects.filter(local_subsite=uoq).update(mapping_status='approved')
+        self.client.post(
+            reverse('diagnosis_create', args=[self.patient_b.mr_no]),
+            {
+                'diagnosis_category': 'solid_tumour',
+                'icd11_entity_id': icd_breast.id,
+                'primary_site': breast.id,
+                'anatomical_subsite': uoq.id,
+                'laterality': 'right',
+                'date_of_diagnosis': '2026-11-12',
+                'date_precision': 'exact',
+                'diagnostic_certainty': confirmed.id,
+                'clinical_status': active.id,
+            },
+        )
+        dx_b = PatientDiagnosis.objects.get(patient=self.patient_b)
+        self.assertEqual(dx_b.oncology_details.selected_topography_code, 'C50.4')
+
+    def test_phase2_1_validation_historical_preservation_retrospective_and_streaming_export(self):
+        topo_csv = Path(self.tmpdir.name) / 'topo_p21.csv'
+        topo_csv.write_text(
+            'code,parent_code,preferred_term,printed_page\n'
+            'C34.1,C34,"Upper lobe, lung",38\n'
+            'C50.4,C50,Upper-outer quadrant of breast,45\n'
+            'C50.9,C50,"Breast, NOS",45\n',
+            encoding='utf-8',
+        )
+        import_icdo_topography_file(topo_csv, dry_run=False, release_version='ICD-O-3 Rev.1 (2013)')
+        rel_main = TerminologyRelease.objects.get(release_version='ICD-O-3 Rev.1 (2013)')
+
+        # Unvalidated draft release & inactive topography record
+        rel_draft = TerminologyRelease.objects.create(
+            classification_system='ICD-O-Topography',
+            release_version='Draft-Unvalidated',
+            validation_status='draft',
+            is_active=True,
+            is_default=False,
+        )
+        c504_draft = ICDOTopography.objects.create(
+            release=rel_draft, code='C50.4', preferred_term='Draft UOQ',
+            classification_level='subcategory', is_selectable=True, is_active=True,
+        )
+        c341 = ICDOTopography.objects.get(code='C34.1', release=rel_main)
+        c504 = ICDOTopography.objects.get(code='C50.4', release=rel_main)
+        c509 = ICDOTopography.objects.get(code='C50.9', release=rel_main)
+
+        breast = AnatomicalSite.objects.get(site_name='Breast')
+        lung = AnatomicalSite.objects.get(site_name='Lung')
+        uoq = AnatomicalSubsite.objects.get(anatomical_site=breast, subsite_name='Upper outer quadrant')
+        icd_breast = ICD11Entity.objects.get(code='2C61.0')
+        confirmed = DiagnosticCertainty.objects.get(code='confirmed')
+        active = ClinicalStatus.objects.get(code='active')
+
+        # 1. Unvalidated release topography rejected
+        r_draft = self.client.post(reverse('diagnosis_create', args=[self.patient_a.mr_no]), {
+            'diagnosis_category': 'solid_tumour', 'icd11_entity_id': icd_breast.id,
+            'icdo_topography_id': c504_draft.id, 'date_of_diagnosis': '2026-11-10',
+            'date_precision': 'exact', 'diagnostic_certainty': confirmed.id, 'clinical_status': active.id,
+        })
+        self.assertEqual(r_draft.status_code, 200)
+        self.assertEqual(PatientDiagnosis.objects.filter(patient=self.patient_a).count(), 0)
+
+        # 2. Inactive topography code rejected
+        c509.is_active = False
+        c509.save(update_fields=['is_active'])
+        r_inact_code = self.client.post(reverse('diagnosis_create', args=[self.patient_a.mr_no]), {
+            'diagnosis_category': 'solid_tumour', 'icd11_entity_id': icd_breast.id,
+            'icdo_topography_id': c509.id, 'date_of_diagnosis': '2026-11-10',
+            'date_precision': 'exact', 'diagnostic_certainty': confirmed.id, 'clinical_status': active.id,
+        })
+        self.assertEqual(r_inact_code.status_code, 200)
+        self.assertEqual(PatientDiagnosis.objects.filter(patient=self.patient_a).count(), 0)
+        c509.is_active = True
+        c509.save(update_fields=['is_active'])
+
+        # 3. Direct official selection without local mapping succeeds
+        r_direct = self.client.post(reverse('diagnosis_create', args=[self.patient_a.mr_no]), {
+            'diagnosis_category': 'solid_tumour', 'icd11_entity_id': icd_breast.id,
+            'primary_site': breast.id, 'anatomical_subsite': uoq.id,
+            'icdo_topography_id': c504.id, 'laterality': 'left',
+            'date_of_diagnosis': '2026-11-10', 'date_precision': 'exact',
+            'diagnostic_certainty': confirmed.id, 'clinical_status': active.id,
+        })
+        self.assertEqual(r_direct.status_code, 302)
+        dx = PatientDiagnosis.objects.get(patient=self.patient_a)
+        self.assertEqual(dx.oncology_details.topography_coding_status, 'direct_official')
+
+        # 4. Historical record remains accessible & editable on unrelated fields even after release is deactivated
+        rel_main.is_active = False
+        rel_main.save(update_fields=['is_active'])
+        r_edit_unrelated = self.client.post(reverse('diagnosis_edit', args=[dx.diagnosis_id]), {
+            'diagnosis_category': 'solid_tumour', 'icd11_entity_id': icd_breast.id,
+            'primary_site': breast.id, 'anatomical_subsite': uoq.id,
+            'icdo_topography_id': c504.id, 'laterality': 'left',
+            'date_of_diagnosis': '2026-11-10', 'date_precision': 'exact',
+            'diagnostic_certainty': confirmed.id, 'clinical_status': active.id,
+            'clinical_remarks': 'Unrelated clinical note updated while release inactive',
+        })
+        self.assertEqual(r_edit_unrelated.status_code, 302)
+        dx.refresh_from_db()
+        self.assertEqual(dx.oncology_details.selected_topography_code, 'C50.4')
+
+        # Assigning inactive release to a NEW patient fails cleanly
+        r_new_inact_rel = self.client.post(reverse('diagnosis_create', args=[self.patient_b.mr_no]), {
+            'diagnosis_category': 'solid_tumour', 'icd11_entity_id': icd_breast.id,
+            'icdo_topography_id': c504.id, 'date_of_diagnosis': '2026-11-10',
+            'date_precision': 'exact', 'diagnostic_certainty': confirmed.id, 'clinical_status': active.id,
+        })
+        self.assertEqual(r_new_inact_rel.status_code, 200)
+        rel_main.is_active = True
+        rel_main.save(update_fields=['is_active'])
+
+        # 5. Approved mapping consistency check & explicit override requirement
+        AnatomicalSubsiteMapping.objects.create(
+            local_subsite=uoq, topography=c504, release=rel_main,
+            mapping_relationship='exact', mapping_status='approved',
+        )
+        # Mismatched official code (C34.1 for Breast UOQ) without override justification -> rejected!
+        r_mismatch = self.client.post(reverse('diagnosis_create', args=[self.patient_b.mr_no]), {
+            'diagnosis_category': 'solid_tumour', 'icd11_entity_id': icd_breast.id,
+            'primary_site': breast.id, 'anatomical_subsite': uoq.id,
+            'icdo_topography_id': c341.id, 'date_of_diagnosis': '2026-11-10',
+            'date_precision': 'exact', 'diagnostic_certainty': confirmed.id, 'clinical_status': active.id,
+        })
+        self.assertEqual(r_mismatch.status_code, 200)
+        self.assertEqual(PatientDiagnosis.objects.filter(patient=self.patient_b).count(), 0)
+
+        # With explicit override justification -> succeeds as 'overridden'
+        r_override = self.client.post(reverse('diagnosis_create', args=[self.patient_b.mr_no]), {
+            'diagnosis_category': 'solid_tumour', 'icd11_entity_id': icd_breast.id,
+            'primary_site': breast.id, 'anatomical_subsite': uoq.id,
+            'icdo_topography_id': c341.id, 'topography_override_reason': 'Primary bronchial origin confirmed on MDT review',
+            'date_of_diagnosis': '2026-11-10', 'date_precision': 'exact',
+            'diagnostic_certainty': confirmed.id, 'clinical_status': active.id,
+        })
+        self.assertEqual(r_override.status_code, 302)
+        dx_b = PatientDiagnosis.objects.get(patient=self.patient_b)
+        self.assertEqual(dx_b.oncology_details.topography_coding_status, 'overridden')
+
+        # 6. Updating/rejecting mapping does NOT silently recode existing historical diagnoses
+        AnatomicalSubsiteMapping.objects.filter(local_subsite=uoq).update(mapping_status='rejected')
+        dx.refresh_from_db()
+        self.assertEqual(dx.oncology_details.selected_topography_code, 'C50.4')
+
+        # 7. Controlled retrospective coding workflow preserves original diagnosis date & audits diff
+        r_retro = self.client.post(reverse('diagnosis_retrospective_coding', args=[dx.diagnosis_id]), {
+            'icdo_topography_id': c509.id,
+            'reason': 'Retrospective cancer registry review',
+        })
+        self.assertEqual(r_retro.status_code, 302)
+        dx.refresh_from_db()
+        self.assertEqual(dx.oncology_details.selected_topography_code, 'C50.9')
+        self.assertEqual(dx.oncology_details.topography_coding_status, 'retrospective_corrected')
+        self.assertEqual(dx.date_of_diagnosis, date(2026, 11, 10))
+        self.assertTrue(DiagnosisAuditHistory.objects.filter(diagnosis=dx, modified_field='icdo_topography', reason__icontains='Retrospective coding').exists())
+
+        # 8. De-identified vs identifiable export permissions & audit logging
+        role_researcher = Role.objects.create(
+            role_id=9, role_name='DeidentifiedResearcher',
+            cap_view_patients=False, cap_enter_clinical=False, cap_export_data=True,
+        )
+        researcher = User.objects.create_user('res1', password='pw')
+        UserProfile.objects.create(user=researcher, role=role_researcher)
+        self.client.force_login(researcher)
+        self.assertEqual(self.client.get(reverse('diagnosis_research_export'), {'mode': 'identifiable'}).status_code, 403)
+        r_deid = self.client.get(reverse('diagnosis_research_export'), {'mode': 'deidentified', 'format': 'json'})
+        self.assertEqual(r_deid.status_code, 200)
+        payload = r_deid.json()
+        self.assertTrue(all(row['patient_identifier'].startswith('PT-') for row in payload['results']))
+        self.assertTrue(AuditLog.objects.filter(action='EXPORT', username='res1').exists())
+
+        # 9. Streaming CSV export > 2,000 records (no silent 2,000 truncation)
+        self.client.force_login(self.clinician)
+        bulk_dx = [
+            PatientDiagnosis(
+                patient=self.patient_a,
+                diagnosis_category='other_medical',
+                icd11_entity=icd_breast,
+                selected_diagnosis_term='Bulk export test',
+                selected_icd11_code='2C61.0',
+                date_of_diagnosis=date(2026, 11, 1),
+                diagnostic_certainty=confirmed,
+                clinical_status=active,
+            )
+            for _ in range(2050)
+        ]
+        PatientDiagnosis.objects.bulk_create(bulk_dx, batch_size=500)
+        stream_resp = self.client.get(reverse('diagnosis_research_export'), {'mode': 'identifiable', 'format': 'csv'})
+        self.assertEqual(stream_resp.status_code, 200)
+        csv_lines = [ln for ln in b''.join(stream_resp.streaming_content).decode('utf-8').splitlines() if ln.strip()]
+        # 2050 bulk + 2 prior active diagnoses + 1 CSV header = 2053 lines
+        self.assertEqual(len(csv_lines), 2053)

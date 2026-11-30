@@ -11,9 +11,10 @@
     <div class="access-panel-body">
         <form method="get" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
             <input type="text" name="q" value="{{ query }}" class="form-control" style="max-width:340px;" placeholder="Code, diagnosis, histology, or synonym...">
-            <select name="scope" class="form-control" style="max-width:200px;">
+            <select name="scope" class="form-control" style="max-width:220px;">
                 <option value="all" {% if scope == 'all' %}selected{% endif %}>All Terminology</option>
                 <option value="icd11" {% if scope == 'icd11' %}selected{% endif %}>ICD-11 Only</option>
+                <option value="topography" {% if scope == 'topography' %}selected{% endif %}>ICD-O Topography Only</option>
                 <option value="histology" {% if scope == 'histology' %}selected{% endif %}>Histology Only</option>
             </select>
             <button type="submit" class="btn-access btn-primary-action">Search</button>
@@ -31,6 +32,24 @@
                     <td>Ch. {{ r.chapter_no }}</td>
                     <td>{{ r.group_label|default:'-' }}</td>
                     <td>{{ r.source_version }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        {% if topo_results %}
+        <h4>ICD-O-3 Topography Codes ({{ topo_results|length }})</h4>
+        <table class="access-table" style="margin-bottom:14px;">
+            <thead><tr><th>Code</th><th>Preferred Term</th><th>Category</th><th>Page</th><th>Release</th></tr></thead>
+            <tbody>
+                {% for t in topo_results %}
+                <tr>
+                    <td><code>{{ t.code }}</code></td>
+                    <td>{{ t.clean_display_term }} {% if t.matched_term %}<span class="dx-badge">Term: {{ t.matched_term }}</span>{% endif %}</td>
+                    <td>{{ t.parent_code }} — {{ t.parent_term }}</td>
+                    <td>p.{{ t.source_page|default:'-' }}</td>
+                    <td>{{ t.release_version }}</td>
                 </tr>
                 {% endfor %}
             </tbody>

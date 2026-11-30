@@ -2,10 +2,17 @@ from django.db.models import Exists, OuterRef, Q
 from terminology.models import (
     ICD11Entity,
     ICD11Synonym,
+    ICDOTopography,
+    ICDOTopographyTerm,
     HistologyTerm,
     HistologyAlias,
     AnatomicalSite,
     AnatomicalSubsite,
+)
+from terminology.services.mapping_service import (
+    get_approved_topography_candidates,
+    get_approved_topography_for_location,
+    has_unapproved_mapping_for_location,
 )
 
 
@@ -277,18 +284,168 @@ def _serialize_histology(term: HistologyTerm, matched_alias: str | None = None) 
 
 def get_subsites_for_site(site_id: int | None) -> dict:
     if not site_id:
-        return {'laterality_applicable': True, 'subsites': []}
+        return {'laterality_applicable': True, 'subsites': [], 'approved_topography': None}
     try:
         site = AnatomicalSite.objects.get(pk=site_id, is_active=True)
     except AnatomicalSite.DoesNotExist:
-        return {'laterality_applicable': True, 'subsites': []}
+        return {'laterality_applicable': True, 'subsites': [], 'approved_topography': None}
     subsites = list(
         AnatomicalSubsite.objects.filter(anatomical_site=site, is_active=True)
         .order_by('display_order', 'subsite_name')
         .values('id', 'subsite_name')
     )
+    approved_topo = get_approved_topography_for_location(site.id, None)
     return {
         'laterality_applicable': site.laterality_applicable,
         'site_name': site.site_name,
         'subsites': subsites,
+        'approved_topography': _serialize_topography(approved_topo) if approved_topo else None,
     }
+
+
+def search_topography(query: str, *, category_code: str | None = None, limit: int = 25, offset: int = 0) -> dict:
+    """
+    Server-side ranked ICD-O topography autocomplete search.
+    Searches assignable codes (dotted & dotless), preferred terms, official related terms,
+    and validated aliases/spelling variants. Excludes 3-char category headings.
+    """
+    q = (query or '').strip()
+    limit = max(1, min(limit, 50))
+    offset = max(0, offset)
+
+    base_qs = ICDOTopography.objects.filter(
+        is_selectable=True,
+        is_active=True,
+        release__is_active=True,
+        release__validation_status='validated',
+    ).select_related('parent_category', 'release')
+
+    if category_code:
+        base_qs = base_qs.filter(parent_category__code__iexact=category_code)
+
+    if not q:
+        qs = base_qs.filter(release__is_default=True).order_by('code')
+        if not qs.exists():
+            qs = base_qs.order_by('code')
+        items = list(qs[offset:offset + limit + 1])
+        return {
+            'results': [_serialize_topography(t) for t in items[:limit]],
+            'has_more': len(items) > limit,
+        }
+
+    q_lower = q.lower()
+    q_dotless = q.replace('.', '').upper()
+    tokens = [t for t in q_lower.split() if len(t) >= 2] or [q_lower]
+    token_q = Q()
+    for tok in tokens:
+        token_q &= Q(clean_display_term_lower__contains=tok)
+
+    term_qs = ICDOTopographyTerm.objects.filter(
+        topography_id=OuterRef('pk'),
+        is_active=True,
+        validation_status='validated',
+        normalized_term__contains=q_lower,
+    )
+    matched_qs = (
+        base_qs.annotate(has_term_match=Exists(term_qs))
+        .filter(
+            Q(code__iexact=q)
+            | Q(dotless_code__iexact=q_dotless)
+            | Q(code__istartswith=q)
+            | Q(dotless_code__istartswith=q_dotless)
+            | token_q
+            | Q(has_term_match=True)
+        )
+        .distinct()
+    )
+
+    candidates = list(matched_qs[:400])
+    cand_ids = [c.id for c in candidates]
+    matched_term_map = {}
+    if cand_ids:
+        for t_obj in ICDOTopographyTerm.objects.filter(
+            topography_id__in=cand_ids,
+            is_active=True,
+            validation_status='validated',
+            normalized_term__contains=q_lower,
+        ).order_by('term_type'):
+            if t_obj.term_type != 'preferred':
+                matched_term_map.setdefault(t_obj.topography_id, t_obj.term)
+
+    def rank_key(topo: ICDOTopography):
+        c_low = topo.code.lower()
+        d_low = topo.dotless_code.lower()
+        t_low = topo.clean_display_term_lower
+        alias_low = (matched_term_map.get(topo.id) or '').lower()
+        if c_low == q_lower or d_low == q_dotless.lower():
+            tier = 0
+        elif t_low == q_lower:
+            tier = 1
+        elif alias_low == q_lower:
+            tier = 2
+        elif c_low.startswith(q_lower) or d_low.startswith(q_dotless.lower()) or t_low.startswith(q_lower):
+            tier = 3
+        elif all(tok in t_low for tok in tokens):
+            tier = 4
+        else:
+            tier = 5
+        default_rank = 0 if topo.release.is_default else 1
+        return (tier, default_rank, topo.code)
+
+    candidates.sort(key=rank_key)
+    page = candidates[offset:offset + limit]
+    return {
+        'results': [
+            _serialize_topography(t, matched_term=matched_term_map.get(t.id))
+            for t in page
+        ],
+        'has_more': len(candidates) > (offset + limit),
+    }
+
+
+def _serialize_topography(topo: ICDOTopography, matched_term: str | None = None) -> dict:
+    return {
+        'id': topo.id,
+        'code': topo.code,
+        'dotless_code': topo.dotless_code,
+        'clean_display_term': topo.clean_display_term,
+        'parent_code': topo.parent_category.code if topo.parent_category_id else '',
+        'parent_term': topo.parent_category.clean_display_term if topo.parent_category_id else '',
+        'is_nos': topo.is_nos,
+        'is_overlapping': topo.is_overlapping,
+        'source_page': topo.source_page,
+        'release_version': topo.release.release_version,
+        'matched_term': matched_term or '',
+        'display_label': f"{topo.code} — {topo.clean_display_term}",
+    }
+
+
+def get_topography_tree_nodes(parent_id: int | None = None) -> list[dict]:
+    """Return hierarchical ICD-O topography categories and assignable subcategories."""
+    child_exists = ICDOTopography.objects.filter(parent_category_id=OuterRef('pk'), is_active=True)
+    qs = ICDOTopography.objects.filter(
+        is_active=True,
+        release__is_active=True,
+    ).select_related('release').annotate(has_children=Exists(child_exists))
+
+    if parent_id is None:
+        default_rel = qs.filter(release__is_default=True, parent_category__isnull=True)
+        qs = default_rel if default_rel.exists() else qs.filter(parent_category__isnull=True)
+    else:
+        qs = qs.filter(parent_category_id=parent_id)
+
+    return [
+        {
+            'id': t.id,
+            'code': t.code,
+            'clean_display_term': t.clean_display_term,
+            'classification_level': t.classification_level,
+            'is_selectable': t.is_selectable,
+            'is_nos': t.is_nos,
+            'is_overlapping': t.is_overlapping,
+            'source_page': t.source_page,
+            'has_children': t.has_children,
+            'release_version': t.release.release_version,
+        }
+        for t in qs.order_by('code')
+    ]

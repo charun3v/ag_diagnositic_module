@@ -237,6 +237,30 @@ class OncologyDiagnosisDetails(models.Model):
         blank=True,
         related_name='oncology_diagnoses',
     )
+    icdo_topography = models.ForeignKey(
+        'terminology.ICDOTopography',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='oncology_diagnoses',
+    )
+    selected_topography_code = models.CharField(max_length=16, blank=True, default='', db_index=True)
+    selected_topography_term = models.CharField(max_length=300, blank=True, default='')
+    selected_topography_version = models.CharField(max_length=120, blank=True, default='')
+    CODING_STATUS_CHOICES = [
+        ('unassigned', 'Not Coded'),
+        ('auto_mapped', 'Populated via Approved Mapping'),
+        ('direct_official', 'Direct Official Selection'),
+        ('overridden', 'Clinician Override with Justification'),
+        ('retrospective_corrected', 'Retrospective Coding Correction'),
+    ]
+    topography_coding_status = models.CharField(
+        max_length=32,
+        choices=CODING_STATUS_CHOICES,
+        default='unassigned',
+        db_index=True,
+    )
+    topography_override_reason = models.CharField(max_length=255, blank=True, default='')
     laterality = models.CharField(
         max_length=24,
         choices=LATERALITY_CHOICES,
@@ -309,6 +333,26 @@ class OncologyDiagnosisDetails(models.Model):
         elif self.anatomical_subsite_id and not self.primary_site_id:
             errors['primary_site'] = 'Please select a primary anatomical site when specifying a subsite.'
 
+        if self.icdo_topography_id:
+            if not self.icdo_topography.is_selectable or self.icdo_topography.classification_level == 'category':
+                errors['icdo_topography'] = 'ICD-O category headings (e.g. C50) cannot be assigned as complete patient topography codes; select an assignable subcategory.'
+            # Enforce active & validated release only when newly assigning or changing icdo_topography
+            orig_topo_id = None
+            if self.pk:
+                orig_topo_id = (
+                    OncologyDiagnosisDetails.objects.filter(pk=self.pk)
+                    .values_list('icdo_topography_id', flat=True)
+                    .first()
+                )
+            if orig_topo_id != self.icdo_topography_id:
+                topo = self.icdo_topography
+                if not topo.is_active:
+                    errors['icdo_topography'] = f"Selected ICD-O topography '{topo.code}' is inactive and cannot be newly assigned."
+                elif not topo.release.is_active:
+                    errors['icdo_topography'] = f"Terminology release '{topo.release.release_version}' is inactive and cannot be newly assigned."
+                elif topo.release.validation_status != 'validated':
+                    errors['icdo_topography'] = f"Terminology release '{topo.release.release_version}' is not validated."
+
         if self.histopathology_availability_id and not self.histopathology_availability.allows_histology_selection:
             if self.histology_term_id:
                 errors['histology_term'] = (
@@ -344,8 +388,25 @@ class OncologyDiagnosisDetails(models.Model):
             self.selected_behaviour_description = ''
             self.selected_histology_version = ''
 
+    def sync_derived_topography_fields(self):
+        """Derive official topography code/term snapshots solely from linked ICDOTopography."""
+        if self.icdo_topography_id:
+            topo = self.icdo_topography
+            self.selected_topography_code = topo.code
+            self.selected_topography_term = topo.clean_display_term
+            self.selected_topography_version = topo.release.release_version
+            if self.topography_coding_status == 'unassigned':
+                self.topography_coding_status = 'direct_official'
+        else:
+            self.selected_topography_code = ''
+            self.selected_topography_term = ''
+            self.selected_topography_version = ''
+            self.topography_coding_status = 'unassigned'
+            self.topography_override_reason = ''
+
     def save(self, *args, **kwargs):
         self.sync_derived_histology_fields()
+        self.sync_derived_topography_fields()
         if self.histological_grade_id and not self.grading_system_used:
             self.grading_system_used = self.histological_grade.grading_system
         super().save(*args, **kwargs)

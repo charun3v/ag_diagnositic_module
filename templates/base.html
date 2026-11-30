@@ -42,6 +42,7 @@
             <a href="{% url 'patient_create' %}" class="btn-access">➕ Register Patient</a>
         {% endif %}
         <a href="{% url 'icd11_browser' %}" class="btn-access">🌳 ICD-11 Browser</a>
+        <a href="{% url 'topography_browser' %}" class="btn-access">📍 ICD-O Topography</a>
         {% if CAN_EXPORT_DATA %}
             <a href="{% url 'diagnosis_research_export' %}" class="btn-access">📊 Research Export</a>
         {% endif %}

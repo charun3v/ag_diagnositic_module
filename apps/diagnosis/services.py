@@ -20,6 +20,7 @@ def get_patient_diagnoses_context(patient, status_filter: str = 'all') -> dict:
             'clinical_status',
             'oncology_details__primary_site',
             'oncology_details__anatomical_subsite',
+            'oncology_details__icdo_topography__parent_category',
             'oncology_details__histology_term',
             'oncology_details__histology_code__behaviour',
             'oncology_details__histopathology_availability',
@@ -115,6 +116,7 @@ def build_diagnosis_preview(
     icd11_title: str = '',
     site_name: str = '',
     subsite_name: str = '',
+    topography_term: str = '',
     laterality: str = '',
     histology_term: str = '',
     integrated_diagnosis: str = '',
@@ -130,12 +132,13 @@ def build_diagnosis_preview(
     if laterality and laterality not in ('not_applicable', 'unknown'):
         lat_display = laterality.lower()
 
+    effective_site = site_name or topography_term
     location_parts = []
-    if lat_display and site_name:
-        location_parts.append(f"{lat_display} {site_name}".strip())
-    elif site_name:
-        location_parts.append(site_name)
-    if subsite_name and subsite_name.lower() != 'unspecified subsite':
+    if lat_display and effective_site:
+        location_parts.append(f"{lat_display} {effective_site}".strip())
+    elif effective_site:
+        location_parts.append(effective_site)
+    if site_name and subsite_name and subsite_name.lower() != 'unspecified subsite':
         location_parts.append(subsite_name.lower())
 
     location_str = ", ".join(location_parts)
@@ -171,6 +174,11 @@ def snapshot_diagnosis_state(dx: PatientDiagnosis) -> dict:
         'is_active': 'Active record' if dx.is_active else 'Inactive/Corrected',
         'primary_site': details.primary_site.site_name if (details and details.primary_site_id) else '',
         'anatomical_subsite': details.anatomical_subsite.subsite_name if (details and details.anatomical_subsite_id) else '',
+        'icdo_topography': (
+            f"{details.selected_topography_code} — {details.selected_topography_term}".strip(' —')
+            if (details and details.selected_topography_code) else ''
+        ),
+        'topography_coding_status': details.get_topography_coding_status_display() if details else '',
         'laterality': details.get_laterality_display() if details else '',
         'histopathology_availability': (
             details.histopathology_availability.name

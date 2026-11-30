@@ -1,0 +1,315 @@
+{% extends 'base.html' %}
+
+{% block title %}Local-to-ICD-O Anatomical Mapping Review{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🔀 Local-to-Official ICD-O Topography Mapping Review Workbench</span>
+        <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Terminology Admin</a>
+    </div>
+    <div class="access-panel-body">
+        <p class="help-hint" style="margin-top:0;">
+            Only explicitly <strong>Approved</strong> mappings to assignable 4-character codes in the active default validated release automatically populate patient topography codes.
+            One-to-many mappings do not auto-select arbitrarily.
+        </p>
+
+        <!-- Review Progress Indicator -->
+        <div style="background:#f8fafc; border:1px solid #cbd5e1; padding:10px 12px; margin-bottom:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                <strong>Review Progress: {{ reviewed_count }} / {{ total_count }} reviewed ({{ progress_pct }}%)</strong>
+                <span>Approved: <strong>{{ approved_count }}</strong> &bull; Showing: <strong>{{ site_mappings_count }}</strong> site(s), <strong>{{ subsite_mappings_count }}</strong> subsite(s)</span>
+            </div>
+            <div style="height:10px; background:#e2e8f0; border-radius:2px; overflow:hidden;">
+                <div style="width:{{ progress_pct }}%; height:100%; background:#107c41;"></div>
+            </div>
+        </div>
+
+        <!-- Filters -->
+        <form method="get" class="form-grid" style="margin-bottom:12px;">
+            <div class="form-field">
+                <label for="f_system">Anatomical System</label>
+                <select name="system" id="f_system" class="form-control">
+                    <option value="">All systems</option>
+                    {% for sys in systems %}
+                        <option value="{{ sys }}" {% if system_filter == sys %}selected{% endif %}>{{ sys }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field">
+                <label for="f_site">Primary Anatomical Site</label>
+                <select name="site_id" id="f_site" class="form-control">
+                    <option value="">All primary sites</option>
+                    {% for s in all_sites %}
+                        <option value="{{ s.id }}" {% if site_filter == s.id|stringformat:'s' %}selected{% endif %}>{{ s.site_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field">
+                <label for="f_status">Mapping Status</label>
+                <select name="status" id="f_status" class="form-control">
+                    <option value="all" {% if status_filter == 'all' %}selected{% endif %}>All statuses</option>
+                    {% for k, v in status_choices %}
+                        <option value="{{ k }}" {% if status_filter == k %}selected{% endif %}>{{ v }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field">
+                <label for="f_release">Terminology Release</label>
+                <select name="release_id" id="f_release" class="form-control">
+                    <option value="">All releases</option>
+                    {% for r in topo_releases %}
+                        <option value="{{ r.id }}" {% if release_filter == r.id|stringformat:'s' %}selected{% endif %}>{{ r.release_version }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field" style="justify-content:flex-end; flex-direction:row; align-items:flex-end; gap:6px;">
+                <button type="submit" class="btn-access btn-primary-action">Filter</button>
+                <a href="{% url 'terminology_topography_mappings' %}" class="btn-access">Reset</a>
+            </div>
+        </form>
+
+        <!-- Direct ICD-O Quick Lookup & Add 1-to-Many Mapping -->
+        <details class="access-disclosure" style="margin-bottom:14px;">
+            <summary>🔍 Direct ICD-O Code Search Helper / Add Additional One-to-Many Mapping</summary>
+            <div class="form-grid" style="margin-top:10px;">
+                <div class="form-field full-width">
+                    <label for="direct-topo-lookup">Search Official ICD-O-3 Topography (copy or inspect code &amp; page reference)</label>
+                    <div class="autocomplete-wrapper">
+                        <input type="text" id="direct-topo-lookup" class="form-control" autocomplete="off" placeholder="Search code (e.g. C50.4), term, or alias (e.g. UOQ, BOT, RMT)...">
+                        <div id="direct-topo-results" class="autocomplete-results"></div>
+                    </div>
+                </div>
+            </div>
+            <form method="post" style="margin-top:10px; border-top:1px solid #cbd5e1; padding-top:10px;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="add_mapping">
+                <strong>Add Additional Candidate Mapping (supports 1-to-many):</strong>
+                <div class="form-grid" style="margin-top:6px;">
+                    <div class="form-field">
+                        <label>Local Subsite</label>
+                        <select name="local_id" class="form-control">
+                            {% for sub in all_subsites %}
+                                <option value="{{ sub.id }}">{{ sub.anatomical_site.site_name }} &rarr; {{ sub.subsite_name }}</option>
+                            {% endfor %}
+                        </select>
+                        <input type="hidden" name="kind" value="subsite">
+                    </div>
+                    <div class="form-field">
+                        <label>Target ICD-O Code</label>
+                        <input type="text" name="topography_code" id="add-map-code" class="form-control" placeholder="e.g. C50.4" required>
+                    </div>
+                    <div class="form-field">
+                        <label>Relationship</label>
+                        <select name="mapping_relationship" class="form-control">
+                            {% for k, v in rel_choices %}<option value="{{ k }}">{{ v }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-field">
+                        <label>Clinical Remarks</label>
+                        <input type="text" name="clinical_remarks" class="form-control" placeholder="Justification...">
+                    </div>
+                </div>
+                <button type="submit" class="btn-access btn-primary-action btn-sm" style="margin-top:8px;">➕ Add Candidate Mapping</button>
+            </form>
+        </details>
+
+        <!-- Explicit Checkbox Bulk Approval Form -->
+        <form method="post" id="bulk-approve-form" style="margin-bottom: 12px; display:flex; gap:8px; align-items:center;">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="bulk_approve">
+            <button type="submit" class="btn-access btn-approve btn-sm">✓ Bulk Approve Checked Rows Only</button>
+            <span class="help-hint">Only individually reviewed rows with ticked checkboxes and valid assignable codes are approved.</span>
+        </form>
+
+        <!-- Mappings Grouped by Anatomical System -->
+        {% for sys_name, bucket in grouped_mappings.items %}
+        <div class="access-panel" style="margin-bottom:14px;">
+            <div class="access-panel-header">
+                <span>Anatomical System: {{ sys_name }}</span>
+                <span>{{ bucket.sites|length }} Site(s) &bull; {{ bucket.subsites|length }} Subsite(s)</span>
+            </div>
+            <div class="access-panel-body" style="overflow-x:auto;">
+                <table class="access-table">
+                    <thead>
+                        <tr>
+                            <th style="width:28px;">Sel</th>
+                            <th>Local Term</th>
+                            <th>Target ICD-O Code &amp; Alternatives</th>
+                            <th>Official Term &amp; Page</th>
+                            <th>Relationship</th>
+                            <th>Status</th>
+                            <th>Clinical Remarks</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for m in bucket.sites %}
+                        <tr id="map-site-{{ m.id }}">
+                            <td><input type="checkbox" form="bulk-approve-form" name="selected_mapping" value="site:{{ m.id }}" aria-label="Select {{ m.local_site.site_name }}"></td>
+                            <td>
+                                <strong>{{ m.local_site.site_name }}</strong>
+                                <div class="help-hint">Primary Site</div>
+                            </td>
+                            <form method="post">
+                                {% csrf_token %}
+                                <input type="hidden" name="kind" value="site">
+                                <input type="hidden" name="mapping_id" value="{{ m.id }}">
+                                <input type="hidden" name="next_anchor" value="map-site-{{ m.id|add:1 }}">
+                                <td>
+                                    <input type="text" name="topography_code" value="{{ m.topography.code|default:'' }}" class="form-control js-code-input" style="width:92px;" placeholder="e.g. C50.4">
+                                    {% if m.alt_candidates %}
+                                    <div style="display:flex; flex-wrap:wrap; gap:3px; margin-top:4px;">
+                                        {% for alt in m.alt_candidates %}
+                                            <button type="button" class="btn-access btn-sm js-use-alt" data-code="{{ alt.code }}" title="{{ alt.clean_display_term }}">{{ alt.code }}</button>
+                                        {% endfor %}
+                                    </div>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if m.topography %}
+                                        <strong>{{ m.topography.clean_display_term }}</strong>
+                                        <div class="help-hint">p.{{ m.topography.source_page|default:'-' }} &bull; {{ m.release.release_version|default:m.topography.release.release_version }}</div>
+                                    {% else %}
+                                        <span class="help-hint">Unmapped</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <select name="mapping_relationship" class="form-control">
+                                        {% for k, v in rel_choices %}<option value="{{ k }}" {% if m.mapping_relationship == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+                                    </select>
+                                </td>
+                                <td>
+                                    <select name="mapping_status" class="form-control">
+                                        {% for k, v in status_choices %}<option value="{{ k }}" {% if m.mapping_status == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+                                    </select>
+                                </td>
+                                <td>
+                                    <div class="help-hint">{{ m.confidence_method }}</div>
+                                    <input type="text" name="clinical_remarks" value="{{ m.clinical_remarks }}" class="form-control" style="margin-top:3px;">
+                                </td>
+                                <td style="white-space:nowrap;">
+                                    <button type="submit" name="quick_approve" class="btn-access btn-approve btn-sm" title="Approve mapping">✓</button>
+                                    <button type="submit" name="quick_reject" class="btn-access btn-sm" style="color:#8b0000;" title="Reject mapping">✕</button>
+                                    <button type="submit" class="btn-access btn-primary-action btn-sm">Save</button>
+                                    <button type="submit" name="save_and_next" class="btn-access btn-sm">Save &amp; Next</button>
+                                </td>
+                            </form>
+                        </tr>
+                        {% endfor %}
+
+                        {% for m in bucket.subsites %}
+                        <tr id="map-sub-{{ m.id }}">
+                            <td><input type="checkbox" form="bulk-approve-form" name="selected_mapping" value="subsite:{{ m.id }}" aria-label="Select {{ m.local_subsite }}"></td>
+                            <td>
+                                <strong>{{ m.local_subsite.anatomical_site.site_name }}</strong> &rarr; {{ m.local_subsite.subsite_name }}
+                                <div class="help-hint">Local Subsite</div>
+                            </td>
+                            <form method="post">
+                                {% csrf_token %}
+                                <input type="hidden" name="kind" value="subsite">
+                                <input type="hidden" name="mapping_id" value="{{ m.id }}">
+                                <input type="hidden" name="next_anchor" value="map-sub-{{ m.id|add:1 }}">
+                                <td>
+                                    <input type="text" name="topography_code" value="{{ m.topography.code|default:'' }}" class="form-control js-code-input" style="width:92px;" placeholder="e.g. C50.4">
+                                    {% if m.alt_candidates %}
+                                    <div style="display:flex; flex-wrap:wrap; gap:3px; margin-top:4px;">
+                                        {% for alt in m.alt_candidates %}
+                                            <button type="button" class="btn-access btn-sm js-use-alt" data-code="{{ alt.code }}" title="{{ alt.clean_display_term }}">{{ alt.code }}</button>
+                                        {% endfor %}
+                                    </div>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if m.topography %}
+                                        <strong>{{ m.topography.clean_display_term }}</strong>
+                                        <div class="help-hint">p.{{ m.topography.source_page|default:'-' }} &bull; {{ m.release.release_version|default:m.topography.release.release_version }}</div>
+                                    {% else %}
+                                        <span class="help-hint">Unmapped</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <select name="mapping_relationship" class="form-control">
+                                        {% for k, v in rel_choices %}<option value="{{ k }}" {% if m.mapping_relationship == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+                                    </select>
+                                </td>
+                                <td>
+                                    <select name="mapping_status" class="form-control">
+                                        {% for k, v in status_choices %}<option value="{{ k }}" {% if m.mapping_status == k %}selected{% endif %}>{{ v }}</option>{% endfor %}
+                                    </select>
+                                </td>
+                                <td>
+                                    <div class="help-hint">{{ m.confidence_method }}</div>
+                                    <input type="text" name="clinical_remarks" value="{{ m.clinical_remarks }}" class="form-control" style="margin-top:3px;">
+                                </td>
+                                <td style="white-space:nowrap;">
+                                    <button type="submit" name="quick_approve" class="btn-access btn-approve btn-sm" title="Approve mapping">✓</button>
+                                    <button type="submit" name="quick_reject" class="btn-access btn-sm" style="color:#8b0000;" title="Reject mapping">✕</button>
+                                    <button type="submit" class="btn-access btn-primary-action btn-sm">Save</button>
+                                    <button type="submit" name="save_and_next" class="btn-access btn-sm">Save &amp; Next</button>
+                                </td>
+                            </form>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% empty %}
+            <div class="msg-alert">No mappings match the selected filters.</div>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener('click', function (e) {
+    const altBtn = e.target.closest('.js-use-alt');
+    if (altBtn) {
+        const row = altBtn.closest('tr');
+        const input = row ? row.querySelector('.js-code-input') : null;
+        if (input) {
+            input.value = altBtn.dataset.code;
+            input.focus();
+        }
+    }
+});
+
+(function () {
+    const inp = document.getElementById('direct-topo-lookup');
+    const res = document.getElementById('direct-topo-results');
+    const addCode = document.getElementById('add-map-code');
+    if (!inp || !res) return;
+    let timer = null;
+    inp.addEventListener('input', function () {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            const q = inp.value.trim();
+            fetch('/terminology/api/topography/search/?q=' + encodeURIComponent(q) + '&limit=15', { credentials: 'same-origin' })
+                .then(r => r.json())
+                .then(data => {
+                    res.innerHTML = '';
+                    (data.results || []).forEach(item => {
+                        const div = document.createElement('div');
+                        div.className = 'autocomplete-item';
+                        div.innerHTML = '<div class="ac-title"><strong>' + item.code + '</strong> — ' + item.clean_display_term + '</div>'
+                            + '<div class="ac-meta">p.' + (item.source_page || '-') + ' &bull; ' + item.parent_code + ' ' + item.parent_term + '</div>';
+                        div.addEventListener('mousedown', (ev) => {
+                            ev.preventDefault();
+                            inp.value = item.code + ' — ' + item.clean_display_term;
+                            if (addCode) addCode.value = item.code;
+                            res.classList.remove('open');
+                        });
+                        res.appendChild(div);
+                    });
+                    res.classList.add('open');
+                });
+        }, 200);
+    });
+    document.addEventListener('click', (e) => {
+        if (!inp.contains(e.target) && !res.contains(e.target)) res.classList.remove('open');
+    });
+})();
+</script>
+{% endblock %}

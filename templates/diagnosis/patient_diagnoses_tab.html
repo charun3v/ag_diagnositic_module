@@ -55,6 +55,9 @@
                         {% else %}
                             <span class="help-hint">Not specified</span>
                         {% endif %}
+                        {% if dx.oncology_details.selected_topography_code %}
+                            <div class="help-hint"><code>{{ dx.oncology_details.selected_topography_code }}</code> {{ dx.oncology_details.selected_topography_term }}</div>
+                        {% endif %}
                     </td>
                     <td>{{ dx.oncology_details.get_laterality_display|default:'-' }}</td>
                     <td>

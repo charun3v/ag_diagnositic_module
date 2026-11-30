@@ -8,6 +8,7 @@ urlpatterns = [
     path('<int:diagnosis_id>/edit/', views.diagnosis_edit_view, name='diagnosis_edit'),
     path('<int:diagnosis_id>/history/', views.diagnosis_history_view, name='diagnosis_history'),
     path('<int:diagnosis_id>/status/', views.diagnosis_status_update_view, name='diagnosis_status_update'),
+    path('<int:diagnosis_id>/retrospective-coding/', views.diagnosis_retrospective_coding_view, name='diagnosis_retrospective_coding'),
     path('<int:diagnosis_id>/inactivate/', views.diagnosis_inactivate_view, name='diagnosis_inactivate'),
     path('<int:diagnosis_id>/relationships/add/', views.diagnosis_relationship_create_view, name='diagnosis_relationship_create'),
     path('relationships/<int:rel_id>/deactivate/', views.diagnosis_relationship_deactivate_view, name='diagnosis_relationship_deactivate'),

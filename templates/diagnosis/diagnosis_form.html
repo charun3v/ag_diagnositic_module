@@ -79,26 +79,64 @@
             </div>
         </div>
 
-        <!-- Card 2: Local Anatomical Site, Subsite & Laterality (Oncology Only) -->
+        <!-- Card 2: Anatomical Location (Local Clinical Hierarchy + Official ICD-O Topography) -->
         <div class="access-panel oncology-only" id="card-site">
             <div class="access-panel-header">
-                <span>Anatomical Location (Local Phase 1 Reference)</span>
+                <span>Anatomical Location &amp; Official ICD-O Topography</span>
+                <button type="button" id="open-topo-tree-btn" class="btn-access btn-sm">📍 Browse ICD-O Topography</button>
             </div>
             <div class="access-panel-body">
-                <div class="form-grid">
+                {{ form.icdo_topography_id }}
+                <div class="form-grid" style="margin-bottom: 12px;">
                     <div class="form-field">
-                        <label for="id_primary_site" id="label-primary-site">Primary Anatomical Site</label>
+                        <label for="id_primary_site" id="label-primary-site">Primary Anatomical Site (Local Clinical)</label>
                         {{ form.primary_site }}
                         {% if form.primary_site.errors %}<div class="field-error">{{ form.primary_site.errors|join:", " }}</div>{% endif %}
                     </div>
                     <div class="form-field">
-                        <label for="id_anatomical_subsite">Anatomical Subsite</label>
+                        <label for="id_anatomical_subsite">Anatomical Subsite (Local Clinical)</label>
                         {{ form.anatomical_subsite }}
                         {% if form.anatomical_subsite.errors %}<div class="field-error">{{ form.anatomical_subsite.errors|join:", " }}</div>{% endif %}
                     </div>
                     <div class="form-field" id="field-laterality">
                         <label for="id_laterality">Laterality</label>
                         {{ form.laterality }}
+                    </div>
+                </div>
+
+                <div class="form-field" style="margin-bottom: 10px;">
+                    <label for="topography-search-input">Official ICD-O-3 Topography (code e.g. C50.4 / C504, anatomical term, or alias e.g. UOQ, BOT, RMT)</label>
+                    <div id="topo-mapping-status" class="help-hint" style="margin-bottom:4px;"></div>
+                    <div id="topo-mapping-candidates" style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:4px;"></div>
+                    <div class="autocomplete-wrapper">
+                        <input type="text" id="topography-search-input" class="form-control" autocomplete="off"
+                               placeholder="Search official ICD-O topography code or site (e.g. C50.4, Upper-outer quadrant, UOQ, Brain stem)...">
+                        <div id="topography-search-results" class="autocomplete-results" role="listbox"></div>
+                    </div>
+                    {% if form.icdo_topography_id.errors %}<div class="field-error">{{ form.icdo_topography_id.errors|join:", " }}</div>{% endif %}
+                    <div id="topography-selected-chip" class="selected-chip" style="{% if not selected_topography %}display:none;{% endif %}">
+                        {% if selected_topography %}
+                            <div><strong>{{ selected_topography.code }}</strong> — {{ selected_topography.clean_display_term }}</div>
+                            <button type="button" class="btn-access btn-sm" data-clear-ac>Clear</button>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="form-grid">
+                    <div class="form-field">
+                        <label for="ro-topography-code">Official ICD-O Topography Code (read-only)</label>
+                        <input type="text" id="ro-topography-code" class="form-control" readonly
+                               value="{{ selected_topography.code|default:'' }}">
+                    </div>
+                    <div class="form-field">
+                        <label for="ro-topography-version">Topography Release Version</label>
+                        <input type="text" id="ro-topography-version" class="form-control" readonly
+                               value="{{ selected_topography.release.release_version|default:'' }}">
+                    </div>
+                    <div class="form-field full-width" id="field-topo-override" style="{% if not form.topography_override_reason.errors and not form.topography_override_reason.value %}display:none;{% endif %}">
+                        <label for="id_topography_override_reason">Clinical Override Justification (required if overriding approved local mapping)</label>
+                        {{ form.topography_override_reason }}
+                        {% if form.topography_override_reason.errors %}<div class="field-error">{{ form.topography_override_reason.errors|join:", " }}</div>{% endif %}
                     </div>
                 </div>
             </div>
@@ -291,6 +329,7 @@
                 ICD-11: <code id="sec-icd11-code">{{ selected_icd11.code|default:'—' }}</code>
                 (<span id="sec-icd11-version">{{ selected_icd11.source_version|default:'—' }}</span>)
                 <span class="oncology-only">
+                    &bull; ICD-O Topography: <code id="sec-topo-code">{{ selected_topography.code|default:'—' }}</code>
                     &bull; Morphology/Behaviour: <code id="sec-histology-code">{{ selected_histology.histology_code.combined_code|default:'—' }}</code>
                 </span>
             </div>
@@ -316,6 +355,20 @@
         <div class="access-panel-body" style="overflow-y: auto; flex: 1;">
             <p class="help-hint" style="margin-top:0;">Expand chapters and blocks to browse specific ICD-11 disease categories. Chapters, blocks, and Chapter X extension codes cannot be selected as standalone diagnoses.</p>
             <div id="icd11-tree-container">Loading chapters...</div>
+        </div>
+    </div>
+</div>
+
+<!-- Optional ICD-O Topography Hierarchical Browser Modal -->
+<div id="topo-tree-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:100; padding:30px;">
+    <div class="access-panel" style="max-width: 900px; margin: 0 auto; max-height: 85vh; display: flex; flex-direction: column;">
+        <div class="access-panel-header">
+            <span>📍 Hierarchical ICD-O-3 Topography Browser (Select Assignable Subcategory)</span>
+            <button type="button" id="close-topo-tree-btn" class="btn-access btn-sm">✕ Close</button>
+        </div>
+        <div class="access-panel-body" style="overflow-y: auto; flex: 1;">
+            <p class="help-hint" style="margin-top:0;">Expand 3-character anatomical category headings (e.g. C50) to select an assignable 4-character ICD-O topography code (e.g. C50.4). Category headings cannot be assigned directly.</p>
+            <div id="topo-tree-container">Loading categories...</div>
         </div>
     </div>
 </div>

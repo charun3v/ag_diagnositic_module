@@ -1,0 +1,97 @@
+{% extends 'base.html' %}
+
+{% block title %}Retrospective ICD-O Coding — {{ patient.pt_name }}{% endblock %}
+
+{% block content %}
+<div class="access-panel" style="max-width: 720px; margin: 0 auto;">
+    <div class="access-panel-header">
+        <span>🏷️ Controlled Retrospective ICD-O Topography Coding</span>
+        <a href="{% url 'diagnosis_detail' dx.diagnosis_id %}" class="btn-access btn-sm">← Back to Diagnosis</a>
+    </div>
+    <div class="access-panel-body">
+        <p><strong>Patient:</strong> {{ patient.pt_name }} [{{ patient.mr_no }}] &bull; <strong>Diagnosis:</strong> {{ dx.short_display }}</p>
+        <p class="help-hint">Original date of diagnosis (<strong>{{ dx.date_of_diagnosis|date:'d-M-Y'|default:dx.get_date_precision_display }}</strong>) and historical clinical fields remain preserved. Both original and revised coding values are logged in immutable audit history.</p>
+
+        <div class="code-secondary-box" style="margin-bottom: 12px;">
+            <strong>Current Coding:</strong>
+            {% if details.selected_topography_code %}
+                <code>{{ details.selected_topography_code }}</code> — {{ details.selected_topography_term }} ({{ details.selected_topography_version }})
+            {% else %}
+                Unassigned
+            {% endif %}
+        </div>
+
+        <form method="post">
+            {% csrf_token %}
+            {{ form.icdo_topography_id }}
+            {% if form.icdo_topography_id.errors %}<div class="msg-alert msg-error">{{ form.icdo_topography_id.errors|join:", " }}</div>{% endif %}
+
+            <div class="form-field" style="margin-bottom: 12px;">
+                <label for="retro-topo-search">Search Assignable ICD-O-3 Topography *</label>
+                <div class="autocomplete-wrapper">
+                    <input type="text" id="retro-topo-search" class="form-control" autocomplete="off" placeholder="Search code (e.g. C50.4), term, or alias...">
+                    <div id="retro-topo-results" class="autocomplete-results"></div>
+                </div>
+                <div id="retro-topo-chip" class="selected-chip" style="{% if not selected_topography %}display:none;{% endif %}">
+                    {% if selected_topography %}
+                        <div><strong>{{ selected_topography.code }}</strong> — {{ selected_topography.clean_display_term }} ({{ selected_topography.release.release_version }})</div>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="form-field" style="margin-bottom: 14px;">
+                <label for="id_reason">Reason for Retrospective Coding *</label>
+                {{ form.reason }}
+                {% if form.reason.errors %}<div class="field-error">{{ form.reason.errors|join:", " }}</div>{% endif %}
+            </div>
+
+            <div style="display: flex; gap: 8px;">
+                <button type="submit" class="btn-access btn-primary-action">Save Retrospective Coding</button>
+                <a href="{% url 'diagnosis_detail' dx.diagnosis_id %}" class="btn-access">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+    const inp = document.getElementById('retro-topo-search');
+    const res = document.getElementById('retro-topo-results');
+    const hidden = document.getElementById('id_icdo_topography_id');
+    const chip = document.getElementById('retro-topo-chip');
+    if (!inp || !res) return;
+    let timer = null;
+    inp.addEventListener('input', () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            fetch('/terminology/api/topography/search/?q=' + encodeURIComponent(inp.value.trim()) + '&limit=20', { credentials: 'same-origin' })
+                .then(r => r.json())
+                .then(data => {
+                    res.innerHTML = '';
+                    (data.results || []).forEach(item => {
+                        const div = document.createElement('div');
+                        div.className = 'autocomplete-item';
+                        div.innerHTML = '<div class="ac-title"><strong>' + item.code + '</strong> — ' + item.clean_display_term + '</div>'
+                            + '<div class="ac-meta">' + item.parent_code + ' ' + item.parent_term + ' &bull; ' + item.release_version + '</div>';
+                        div.addEventListener('mousedown', (ev) => {
+                            ev.preventDefault();
+                            hidden.value = item.id;
+                            chip.innerHTML = '<div><strong>' + item.code + '</strong> — ' + item.clean_display_term + ' (' + item.release_version + ')</div>';
+                            chip.style.display = 'flex';
+                            inp.value = '';
+                            res.classList.remove('open');
+                        });
+                        res.appendChild(div);
+                    });
+                    res.classList.add('open');
+                });
+        }, 200);
+    });
+    document.addEventListener('click', (e) => {
+        if (!inp.contains(e.target) && !res.contains(e.target)) res.classList.remove('open');
+    });
+})();
+</script>
+{% endblock %}

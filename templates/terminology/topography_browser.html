@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+
+{% block title %}ICD-O-3 Topography Browser{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>📍 ICD-O-3 Anatomical Topography Hierarchical Browser</span>
+        <a href="{% url 'dashboard' %}" class="btn-access btn-sm">← Dashboard</a>
+    </div>
+    <div class="access-panel-body">
+        <p class="help-hint">Browse the validated ICD-O-3 Rev.1 (2013) anatomical hierarchy. Three-character category headings (e.g. C50) are structural headers only; 4-character subcategories (e.g. C50.4) are assignable clinical topography codes.</p>
+        <div id="topo-browser-root">
+            {% for cat in categories %}
+                <div class="tree-node-row">
+                    <button type="button" class="btn-access btn-sm js-expand-topo" data-id="{{ cat.id }}">+</button>
+                    <span><strong>{{ cat.code }}</strong> — {{ cat.clean_display_term }} <span class="help-hint">(Category heading &bull; p.{{ cat.source_page|default:'-' }})</span></span>
+                </div>
+                <div id="topo-children-{{ cat.id }}" style="display:none; margin-left: 20px;"></div>
+            {% empty %}
+                <div class="help-hint">No ICD-O topography categories imported yet.</div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener('click', function (e) {
+    const btn = e.target.closest('.js-expand-topo');
+    if (!btn) return;
+    const nodeId = btn.dataset.id;
+    const box = document.getElementById('topo-children-' + nodeId);
+    if (!box) return;
+    const opening = box.style.display === 'none';
+    box.style.display = opening ? 'block' : 'none';
+    btn.textContent = opening ? '−' : '+';
+    if (opening && !box.dataset.loaded) {
+        box.dataset.loaded = '1';
+        fetch('/terminology/api/topography/tree/?parent_id=' + encodeURIComponent(nodeId), { credentials: 'same-origin' })
+            .then(r => r.json())
+            .then(data => {
+                box.innerHTML = '';
+                (data.nodes || []).forEach(n => {
+                    const row = document.createElement('div');
+                    row.className = 'tree-node-row';
+                    row.innerHTML = '<span><strong>' + n.code + '</strong> — ' + n.clean_display_term + ' <span class="dx-badge status-active">Assignable (p.' + (n.source_page || '-') + ')</span></span>';
+                    box.appendChild(row);
+                });
+            });
+    }
+});
+</script>
+{% endblock %}

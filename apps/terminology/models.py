@@ -402,6 +402,7 @@ class TerminologyImportHistory(models.Model):
     TYPE_CHOICES = [
         ('icd11', 'ICD-11 MMS'),
         ('histology', 'Histopathology (ICD-O-3)'),
+        ('icdo_topography', 'ICD-O Topography'),
     ]
     STATUS_CHOICES = [
         ('completed', 'Completed'),
@@ -412,6 +413,13 @@ class TerminologyImportHistory(models.Model):
 
     id = models.BigAutoField(primary_key=True)
     terminology_type = models.CharField(max_length=32, choices=TYPE_CHOICES)
+    release = models.ForeignKey(
+        'TerminologyRelease',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='import_histories',
+    )
     source_filename = models.CharField(max_length=255)
     file_checksum = models.CharField(max_length=64, db_index=True)
     source_version = models.CharField(max_length=120, blank=True, default='')
@@ -469,3 +477,292 @@ class TerminologyImportIssue(models.Model):
 
     def __str__(self):
         return f"[{self.severity.upper()}] Row {self.row_number}: {self.message[:80]}"
+
+
+class TerminologyRelease(models.Model):
+    """
+    Independent versioned terminology release registry across ICD-11, ICD-O Morphology,
+    ICD-O Topography, and future Phase 3/4 datasets (Cancer PathCHART, SNOMED CT, ICD-O-4).
+    """
+    SYSTEM_CHOICES = [
+        ('ICD-11', 'ICD-11 MMS'),
+        ('ICD-O-Morphology', 'ICD-O Morphology'),
+        ('ICD-O-Topography', 'ICD-O Topography'),
+        ('PathCHART', 'Cancer PathCHART'),
+        ('SNOMED-CT', 'SNOMED CT'),
+        ('Other', 'Other Terminology'),
+    ]
+    VALIDATION_CHOICES = [
+        ('draft', 'Draft / Pending Validation'),
+        ('validated', 'Validated'),
+        ('failed', 'Failed Validation'),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    classification_system = models.CharField(max_length=64, choices=SYSTEM_CHOICES, db_index=True)
+    edition = models.CharField(max_length=32, blank=True, default='')
+    revision = models.CharField(max_length=64, blank=True, default='')
+    release_version = models.CharField(max_length=120, db_index=True)
+    release_year = models.CharField(max_length=32, blank=True, default='')
+    source_organisation = models.CharField(max_length=150, blank=True, default='WHO')
+    source_filename = models.CharField(max_length=255, blank=True, default='')
+    source_url = models.URLField(max_length=500, blank=True, default='')
+    source_type = models.CharField(max_length=100, blank=True, default='')
+    source_checksum = models.CharField(max_length=64, blank=True, default='')
+    imported_at = models.DateTimeField(default=timezone.now)
+    validation_status = models.CharField(max_length=24, choices=VALIDATION_CHOICES, default='draft', db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    is_default = models.BooleanField(default=False, db_index=True)
+    notes = models.TextField(blank=True, default='')
+
+    class Meta:
+        db_table = 'term_release'
+        ordering = ['classification_system', '-is_default', '-imported_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['classification_system', 'release_version'],
+                name='uniq_term_release_sys_ver',
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.is_default and self.validation_status != 'validated':
+            raise ValidationError('A terminology release cannot be marked as default until validation is completed.')
+
+    def __str__(self):
+        ed_rev = f"Ed.{self.edition}" if self.edition else ""
+        if self.revision:
+            ed_rev = f"{ed_rev} Rev.{self.revision}".strip()
+        return f"{self.classification_system} ({ed_rev or self.release_version}) [{self.release_version}]"
+
+
+class ICDOTopography(models.Model):
+    """
+    Official ICD-O anatomical topography master table preserving both 3-character
+    category headings (non-selectable) and assignable 4-character topography codes.
+    """
+    LEVEL_CATEGORY = 'category'
+    LEVEL_SUBCATEGORY = 'subcategory'
+    LEVEL_CHOICES = [
+        (LEVEL_CATEGORY, 'Anatomical Category Heading'),
+        (LEVEL_SUBCATEGORY, 'Assignable Topography Subcategory'),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    release = models.ForeignKey(
+        TerminologyRelease,
+        on_delete=models.PROTECT,
+        related_name='icdo_topographies',
+    )
+    code = models.CharField(max_length=16, db_index=True)
+    dotless_code = models.CharField(max_length=16, db_index=True)
+    original_source_code = models.CharField(max_length=16, blank=True, default='')
+    preferred_term = models.CharField(max_length=300, db_index=True)
+    original_source_term = models.CharField(max_length=500, blank=True, default='')
+    clean_display_term = models.CharField(max_length=300, db_index=True)
+    clean_display_term_lower = models.CharField(max_length=300, db_index=True)
+    parent_category = models.ForeignKey(
+        'self',
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='subcategories',
+    )
+    classification_level = models.CharField(max_length=24, choices=LEVEL_CHOICES, db_index=True)
+    is_selectable = models.BooleanField(default=False, db_index=True)
+    is_nos = models.BooleanField(default=False)
+    is_overlapping = models.BooleanField(default=False)
+    source_page = models.CharField(max_length=16, blank=True, default='')
+    source_reference = models.CharField(max_length=255, blank=True, default='')
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    modified_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'term_icdo_topography'
+        ordering = ['code']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['release', 'code'],
+                name='uniq_icdo_topo_release_code',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['is_selectable', 'is_active', 'code'], name='idx_topo_sel_code'),
+            models.Index(fields=['is_selectable', 'is_active', 'dotless_code'], name='idx_topo_sel_dotless'),
+            models.Index(fields=['is_selectable', 'is_active', 'clean_display_term_lower'], name='idx_topo_sel_term'),
+        ]
+        verbose_name = 'ICD-O Topography'
+        verbose_name_plural = 'ICD-O Topographies'
+
+    def save(self, *args, **kwargs):
+        self.code = self.code.strip().upper()
+        self.dotless_code = self.code.replace('.', '')
+        if not self.clean_display_term:
+            self.clean_display_term = self.preferred_term
+        self.clean_display_term_lower = self.clean_display_term.strip().lower()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.code} — {self.clean_display_term}"
+
+
+class ICDOTopographyTerm(models.Model):
+    """
+    Preferred terms, official synonyms, official related terms, spelling variants,
+    and locally validated clinical aliases linked to an ICDOTopography entry.
+    """
+    TERM_TYPE_CHOICES = [
+        ('preferred', 'Preferred Term'),
+        ('official_synonym', 'Official Synonym'),
+        ('official_related', 'Official Related Term'),
+        ('local_alias', 'Local Clinical Alias'),
+        ('spelling_variant', 'Spelling Variant'),
+        ('abbreviation', 'Abbreviation'),
+    ]
+    VALIDATION_CHOICES = [
+        ('pending', 'Pending Review'),
+        ('validated', 'Validated'),
+        ('flagged', 'Flagged for Review'),
+        ('rejected', 'Rejected'),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    topography = models.ForeignKey(
+        ICDOTopography,
+        on_delete=models.CASCADE,
+        related_name='terms',
+    )
+    term = models.CharField(max_length=400, db_index=True)
+    normalized_term = models.CharField(max_length=400, db_index=True)
+    term_type = models.CharField(max_length=32, choices=TERM_TYPE_CHOICES, db_index=True)
+    source = models.CharField(max_length=200, blank=True, default='')
+    source_page = models.CharField(max_length=16, blank=True, default='')
+    validation_status = models.CharField(max_length=24, choices=VALIDATION_CHOICES, default='pending', db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+    notes = models.CharField(max_length=255, blank=True, default='')
+
+    class Meta:
+        db_table = 'term_icdo_topography_term'
+        ordering = ['term_type', 'term']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['topography', 'normalized_term', 'term_type'],
+                name='uniq_icdo_topo_term',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['is_active', 'validation_status', 'normalized_term'], name='idx_topo_term_search'),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.term = self.term.strip()
+        self.normalized_term = ' '.join(self.term.lower().split())
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.term} ({self.get_term_type_display()}) -> {self.topography.code}"
+
+
+class BaseAnatomicalMapping(models.Model):
+    """Shared metadata and clinical governance workflow for local-to-official ICD-O mappings."""
+    REL_CHOICES = [
+        ('exact', 'Exact'),
+        ('broader', 'Broader'),
+        ('narrower', 'Narrower'),
+        ('related', 'Related'),
+        ('unmapped', 'Unmapped'),
+    ]
+    STATUS_CHOICES = [
+        ('suggested', 'Suggested'),
+        ('pending_review', 'Pending Review'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('requires_clarification', 'Requires Clarification'),
+    ]
+
+    mapping_relationship = models.CharField(max_length=24, choices=REL_CHOICES, default='related')
+    mapping_status = models.CharField(max_length=32, choices=STATUS_CHOICES, default='pending_review', db_index=True)
+    release = models.ForeignKey(
+        TerminologyRelease,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='+',
+    )
+    mapping_source = models.CharField(max_length=150, blank=True, default='Local-to-ICD-O-3 Review')
+    mapping_version = models.CharField(max_length=64, blank=True, default='Phase2-v1')
+    confidence_method = models.CharField(max_length=120, blank=True, default='Manual / Lexical proposal')
+    suggested_by = models.CharField(max_length=100, blank=True, default='')
+    reviewed_by = models.CharField(max_length=100, blank=True, default='')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    approved_by = models.CharField(max_length=100, blank=True, default='')
+    approved_at = models.DateTimeField(null=True, blank=True)
+    clinical_remarks = models.TextField(blank=True, default='')
+    is_active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        abstract = True
+
+
+class AnatomicalSiteMapping(BaseAnatomicalMapping):
+    """Governance-controlled mapping from a local AnatomicalSite to official ICD-O topography."""
+    id = models.BigAutoField(primary_key=True)
+    local_site = models.ForeignKey(
+        AnatomicalSite,
+        on_delete=models.PROTECT,
+        related_name='official_mappings',
+    )
+    topography = models.ForeignKey(
+        ICDOTopography,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='site_mappings',
+    )
+
+    class Meta:
+        db_table = 'term_anatomical_site_mapping'
+        ordering = ['local_site__display_order', 'local_site__site_name']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['local_site', 'topography'],
+                name='uniq_local_site_topo_map',
+            ),
+        ]
+
+    def __str__(self):
+        target = self.topography.code if self.topography_id else 'UNMAPPED'
+        return f"{self.local_site.site_name} -> {target} [{self.mapping_status}]"
+
+
+class AnatomicalSubsiteMapping(BaseAnatomicalMapping):
+    """Governance-controlled mapping from a local AnatomicalSubsite to an assignable ICD-O topography."""
+    id = models.BigAutoField(primary_key=True)
+    local_subsite = models.ForeignKey(
+        AnatomicalSubsite,
+        on_delete=models.PROTECT,
+        related_name='official_mappings',
+    )
+    topography = models.ForeignKey(
+        ICDOTopography,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='subsite_mappings',
+    )
+
+    class Meta:
+        db_table = 'term_anatomical_subsite_mapping'
+        ordering = ['local_subsite__anatomical_site__display_order', 'local_subsite__display_order']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['local_subsite', 'topography'],
+                name='uniq_local_subsite_topo_map',
+            ),
+        ]
+
+    def __str__(self):
+        target = self.topography.code if self.topography_id else 'UNMAPPED'
+        return f"{self.local_subsite} -> {target} [{self.mapping_status}]"
