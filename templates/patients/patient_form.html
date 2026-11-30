@@ -1,0 +1,59 @@
+{% extends 'base.html' %}
+
+{% block title %}Register Patient — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel" style="max-width: 720px; margin: 0 auto;">
+    <div class="access-panel-header">
+        <span>➕ Register Patient</span>
+    </div>
+    <div class="access-panel-body">
+        <form method="post">
+            {% csrf_token %}
+            <div class="form-grid">
+                <div class="form-field">
+                    <label for="id_mr_no">MR No. *</label>
+                    <input type="text" name="mr_no" id="id_mr_no" class="form-control" required>
+                </div>
+                <div class="form-field">
+                    <label for="id_pt_name">Patient Name *</label>
+                    <input type="text" name="pt_name" id="id_pt_name" class="form-control" required>
+                </div>
+                <div class="form-field">
+                    <label for="id_sex">Sex</label>
+                    <select name="sex" id="id_sex" class="form-control">
+                        <option value="Female">Female</option>
+                        <option value="Male">Male</option>
+                        <option value="Other">Other</option>
+                    </select>
+                </div>
+                <div class="form-field">
+                    <label for="id_dob">Date of Birth</label>
+                    <input type="date" name="date_of_birth" id="id_dob" class="form-control">
+                </div>
+                <div class="form-field">
+                    <label for="id_phone">Phone</label>
+                    <input type="text" name="phone" id="id_phone" class="form-control">
+                </div>
+                <div class="form-field">
+                    <label for="id_consultant">Primary Consultant</label>
+                    <select name="primary_consultant" id="id_consultant" class="form-control">
+                        <option value="">-- Unassigned --</option>
+                        {% for c in consultants %}
+                            <option value="{{ c.pk }}">{{ c.consultant_name }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-field full-width">
+                    <label for="id_address">Address</label>
+                    <textarea name="address" id="id_address" class="form-control" rows="2"></textarea>
+                </div>
+            </div>
+            <div style="margin-top: 14px; display: flex; gap: 8px;">
+                <button type="submit" class="btn-access btn-primary-action">Save Patient</button>
+                <a href="{% url 'patient_list' %}" class="btn-access">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,143 @@
+{% extends 'base.html' %}
+
+{% block title %}Terminology Administration — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>⚙️ Central Terminology Administration Console</span>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <a href="{% url 'terminology_search' %}" class="btn-access btn-sm">🔍 Search Terminology</a>
+            <a href="{% url 'icd11_browser' %}" class="btn-access btn-sm">🌳 ICD-11 Hierarchy</a>
+            <a href="{% url 'terminology_synonyms_manage' %}" class="btn-access btn-sm">🏷️ Synonyms &amp; Aliases</a>
+            <a href="{% url 'terminology_sites_manage' %}" class="btn-access btn-sm">📍 Local Sites &amp; Subsites</a>
+            <a href="{% url 'terminology_lookups_manage' %}" class="btn-access btn-sm">📋 Reference Tables</a>
+            <a href="{% url 'terminology_import_history' %}" class="btn-access btn-sm">📜 Import History</a>
+        </div>
+    </div>
+    <div class="access-panel-body">
+        <div class="form-grid">
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>ICD-11 MMS Releases</span></div>
+                <div class="access-panel-body">
+                    <div>Selectable Categories (Active): <strong>{{ icd11_selectable_count }}</strong></div>
+                    <div>Extension Codes (Excluded Standalone): <strong>{{ icd11_extension_count }}</strong></div>
+                    <ul style="margin:8px 0 0 18px; padding:0;">
+                        {% for v in icd11_versions %}
+                            <li>{{ v.source_version }} — {{ v.total }} rows ({% if v.is_active %}Active{% else %}Historical{% endif %})</li>
+                        {% empty %}
+                            <li>No ICD-11 release imported yet.</li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>Histopathology (ICD-O-3) Releases</span></div>
+                <div class="access-panel-body">
+                    <div>Active Morphology/Behaviour Codes: <strong>{{ hist_code_count }}</strong></div>
+                    <div>Active Histology Terms: <strong>{{ hist_term_count }}</strong></div>
+                    <ul style="margin:8px 0 0 18px; padding:0;">
+                        {% for v in hist_versions %}
+                            <li>{{ v.source_version }} — {{ v.total }} terms ({% if v.is_active %}Active{% else %}Historical{% endif %})</li>
+                        {% empty %}
+                            <li>No histology release imported yet.</li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>Local Anatomical Reference (Phase 1)</span></div>
+                <div class="access-panel-body">
+                    <div>Active Local Sites: <strong>{{ site_count }}</strong></div>
+                    <div>Active Local Subsites: <strong>{{ subsite_count }}</strong></div>
+                    <div style="margin-top:8px;">
+                        <a href="{% url 'terminology_sites_manage' %}" class="btn-access btn-sm">Manage Local Sites</a>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header"><span>📥 Import / Validate Terminology Workbook (.xlsx)</span></div>
+    <div class="access-panel-body">
+        <form method="post" action="{% url 'terminology_import_upload' %}" enctype="multipart/form-data">
+            {% csrf_token %}
+            <div class="form-grid">
+                <div class="form-field">
+                    <label for="id_term_type">Terminology Type</label>
+                    <select name="terminology_type" id="id_term_type" class="form-control">
+                        <option value="icd11">ICD-11 MMS SimpleTabulation (.xlsx)</option>
+                        <option value="histology">Histopathology ICD-O-3 (.xlsx)</option>
+                    </select>
+                </div>
+                <div class="form-field">
+                    <label for="id_workbook_file">Workbook File (.xlsx)</label>
+                    <input type="file" name="workbook_file" id="id_workbook_file" accept=".xlsx" class="form-control" required>
+                </div>
+                <div class="form-field">
+                    <label for="id_source_version">Source Version Override (optional)</label>
+                    <input type="text" name="source_version" id="id_source_version" class="form-control" placeholder="Auto-detected from workbook if blank">
+                </div>
+                <div class="form-field" style="justify-content: flex-end;">
+                    <label style="display:inline-flex; align-items:center; gap:6px;">
+                        <input type="checkbox" name="dry_run" value="1" checked>
+                        Dry-run validation only (recommended first)
+                    </label>
+                    <div style="margin-top:6px;">
+                        <button type="submit" class="btn-access btn-primary-action">Run Validation / Import</button>
+                    </div>
+                </div>
+            </div>
+        </form>
+    </div>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>📜 Recent Terminology Imports</span>
+        <a href="{% url 'terminology_import_history' %}" class="btn-access btn-sm">View All</a>
+    </div>
+    <div class="access-panel-body">
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Date/Time</th>
+                    <th>Type</th>
+                    <th>Filename</th>
+                    <th>Version</th>
+                    <th>Mode</th>
+                    <th>Source</th>
+                    <th>New</th>
+                    <th>Updated</th>
+                    <th>Warnings</th>
+                    <th>Errors</th>
+                    <th>Status</th>
+                    <th>Report</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for h in recent_imports %}
+                <tr>
+                    <td>{{ h.imported_at|date:'d-M-Y H:i' }}</td>
+                    <td>{{ h.get_terminology_type_display }}</td>
+                    <td>{{ h.source_filename }}</td>
+                    <td>{{ h.source_version }}</td>
+                    <td>{% if h.is_dry_run %}Dry Run{% else %}Live{% endif %}</td>
+                    <td>{{ h.source_record_count }}</td>
+                    <td>{{ h.imported_count }}</td>
+                    <td>{{ h.updated_count }}</td>
+                    <td>{{ h.warning_count }}</td>
+                    <td>{{ h.error_count }}</td>
+                    <td>{{ h.get_status_display }}</td>
+                    <td><a href="{% url 'terminology_import_detail' h.id %}" class="btn-access btn-sm">Details</a></td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="12">No terminology imports logged yet.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

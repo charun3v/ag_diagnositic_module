@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+
+{% block title %}Diagnosis History — {{ patient.pt_name }}{% endblock %}
+
+{% block content %}
+<div class="patient-banner">
+    <div><strong>{{ patient.pt_name }}</strong> [MR: {{ patient.mr_no }}] &bull; {{ dx.short_display }}</div>
+    <a href="{% url 'diagnosis_detail' dx.diagnosis_id %}" class="btn-access btn-sm">← Back to Diagnosis</a>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header"><span>🔄 Clinical Status Transition History (Original Diagnosis Date Preserved: {{ dx.date_of_diagnosis|date:'d-M-Y'|default:dx.get_date_precision_display }})</span></div>
+    <div class="access-panel-body">
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Changed At</th>
+                    <th>Previous Status</th>
+                    <th>New Status</th>
+                    <th>Effective Date</th>
+                    <th>Changed By</th>
+                    <th>Reason</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in status_entries %}
+                <tr>
+                    <td>{{ s.changed_at|date:'d-M-Y H:i' }}</td>
+                    <td>{{ s.previous_status.name|default:'Initial' }}</td>
+                    <td><strong>{{ s.new_status.name }}</strong></td>
+                    <td>{{ s.effective_date|date:'d-M-Y' }}</td>
+                    <td>{{ s.changed_by_name }}</td>
+                    <td>{{ s.reason|default:'-' }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6">No status transitions recorded.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header"><span>📜 Field Modification Audit Trail (Immutable)</span></div>
+    <div class="access-panel-body">
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Modified At</th>
+                    <th>Field</th>
+                    <th>Previous Value</th>
+                    <th>New Value</th>
+                    <th>Modified By</th>
+                    <th>Reason</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for entry in audit_entries %}
+                <tr>
+                    <td>{{ entry.modified_at|date:'d-M-Y H:i' }}</td>
+                    <td><strong>{{ entry.modified_field }}</strong></td>
+                    <td>{{ entry.previous_value|default:'-' }}</td>
+                    <td>{{ entry.new_value|default:'-' }}</td>
+                    <td>{{ entry.modified_by_name }}</td>
+                    <td>{{ entry.reason|default:'-' }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6">No audit entries recorded.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

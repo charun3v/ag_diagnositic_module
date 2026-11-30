@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+
+{% block title %}Update Clinical Status — {{ patient.pt_name }}{% endblock %}
+
+{% block content %}
+<div class="access-panel" style="max-width: 620px; margin: 0 auto;">
+    <div class="access-panel-header"><span>🔄 Update Clinical Status — {{ dx.short_display }}</span></div>
+    <div class="access-panel-body">
+        <p class="help-hint">Original date of diagnosis (<strong>{{ dx.date_of_diagnosis|date:'d-M-Y'|default:dx.get_date_precision_display }}</strong>) will remain unchanged.</p>
+        <form method="post">
+            {% csrf_token %}
+            <div class="form-field" style="margin-bottom: 10px;">
+                <label for="id_clinical_status">New Clinical Status *</label>
+                {{ form.clinical_status }}
+            </div>
+            <div class="form-field" style="margin-bottom: 10px;">
+                <label for="id_effective_date">Effective Date *</label>
+                {{ form.effective_date }}
+            </div>
+            <div class="form-field" style="margin-bottom: 14px;">
+                <label for="id_reason">Clinical Reason *</label>
+                {{ form.reason }}
+            </div>
+            <div style="display: flex; gap: 8px;">
+                <button type="submit" class="btn-access btn-primary-action">Save Status Update</button>
+                <a href="{% url 'diagnosis_detail' dx.diagnosis_id %}" class="btn-access">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

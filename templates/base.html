@@ -1,0 +1,67 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}{{ APP_TITLE }}{% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'css/access_theme.css' %}">
+    {% block extra_head %}{% endblock %}
+</head>
+<body>
+    <header class="access-app-header">
+        <div style="display: flex; flex-direction: column; line-height: 1.25;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 16px;">🏥</span>
+                <span style="font-size: 15px; font-weight: bold;">Oncology HMS — Diagnosis &amp; Histopathology Module</span>
+                <span style="font-size: 10px; opacity: 0.85;">[{{ APP_VERSION }}]</span>
+            </div>
+            <div style="font-size: 11px; opacity: 0.9; margin-left: 24px; color: #e2edfa;">
+                Central ICD-11 &amp; Histopathology Terminology Architecture
+            </div>
+        </div>
+        <div class="app-user">
+            {% if user.is_authenticated %}
+                <span>👤 <strong>{{ user.get_full_name|default:user.username }}</strong>{% if CURRENT_ROLE %} ({{ CURRENT_ROLE.role_name }}){% endif %}</span>
+                <span style="opacity: 0.5;">|</span>
+                <form method="post" action="{% url 'logout' %}" style="display:inline;">
+                    {% csrf_token %}
+                    <button type="submit">Logout</button>
+                </form>
+            {% else %}
+                <a href="{% url 'login' %}">Login</a>
+            {% endif %}
+        </div>
+    </header>
+
+    {% if user.is_authenticated %}
+    <nav class="access-toolbar">
+        <a href="{% url 'dashboard' %}" class="btn-access btn-primary-action">🏠 Dashboard</a>
+        <a href="{% url 'patient_list' %}" class="btn-access">👥 Patients</a>
+        {% if CAN_ENTER_CLINICAL %}
+            <a href="{% url 'patient_create' %}" class="btn-access">➕ Register Patient</a>
+        {% endif %}
+        <a href="{% url 'icd11_browser' %}" class="btn-access">🌳 ICD-11 Browser</a>
+        {% if CAN_EXPORT_DATA %}
+            <a href="{% url 'diagnosis_research_export' %}" class="btn-access">📊 Research Export</a>
+        {% endif %}
+        {% if CAN_MANAGE_TERMINOLOGY %}
+            <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access">⚙️ Terminology Admin</a>
+        {% endif %}
+        <div style="flex-grow: 1;"></div>
+        <span style="font-size: 11px; color: #555;">{% now "D, d M Y" %}</span>
+    </nav>
+    {% endif %}
+
+    <main class="access-container">
+        {% if messages %}
+            {% for message in messages %}
+                <div class="msg-alert msg-{{ message.tags }}">{{ message }}</div>
+            {% endfor %}
+        {% endif %}
+        {% block content %}{% endblock %}
+    </main>
+
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

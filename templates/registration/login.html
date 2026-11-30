@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+
+{% block title %}Login — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel" style="max-width: 420px; margin: 40px auto;">
+    <div class="access-panel-header">
+        <span>🔐 Oncology HMS Sign In</span>
+    </div>
+    <div class="access-panel-body">
+        <form method="post">
+            {% csrf_token %}
+            {% if form.errors %}
+                <div class="msg-alert msg-error">Invalid username or password.</div>
+            {% endif %}
+            <div class="form-field" style="margin-bottom: 10px;">
+                <label for="id_username">Username</label>
+                <input type="text" name="username" id="id_username" class="form-control" required autofocus>
+            </div>
+            <div class="form-field" style="margin-bottom: 14px;">
+                <label for="id_password">Password</label>
+                <input type="password" name="password" id="id_password" class="form-control" required>
+            </div>
+            <button type="submit" class="btn-access btn-primary-action">Sign In</button>
+        </form>
+    </div>
+</div>
+{% endblock %}

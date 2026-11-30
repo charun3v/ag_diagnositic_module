@@ -1,0 +1,77 @@
+{% extends 'base.html' %}
+
+{% block title %}Manage Local Anatomical Sites &amp; Subsites{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>📍 Local Anatomical Sites &amp; Subsites (Phase 1 Reference — Non-ICD-O)</span>
+        <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Terminology Admin</a>
+    </div>
+    <div class="access-panel-body">
+        <div class="form-grid" style="margin-bottom: 16px;">
+            <form method="post" class="access-panel" style="margin:0; padding:10px;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="add_site">
+                <strong>Add Local Primary Anatomical Site</strong>
+                <div class="form-field" style="margin-top:6px;"><label>Site Name</label><input type="text" name="site_name" class="form-control" required></div>
+                <div class="form-field" style="margin-top:6px;"><label>Anatomical System</label><input type="text" name="anatomical_system" class="form-control"></div>
+                <div class="form-field" style="margin-top:6px;"><label>Display Order</label><input type="number" name="display_order" value="300" class="form-control"></div>
+                <label style="display:flex; gap:6px; margin:8px 0;"><input type="checkbox" name="laterality_applicable" value="1" checked> Laterality Applicable</label>
+                <button type="submit" class="btn-access btn-primary-action btn-sm">Add Site</button>
+            </form>
+
+            <form method="post" class="access-panel" style="margin:0; padding:10px;">
+                {% csrf_token %}
+                <input type="hidden" name="action" value="add_subsite">
+                <strong>Add Local Anatomical Subsite</strong>
+                <div class="form-field" style="margin-top:6px;">
+                    <label>Parent Site</label>
+                    <select name="site_id" class="form-control" required>
+                        {% for s in sites %}<option value="{{ s.id }}">{{ s.site_name }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="form-field" style="margin-top:6px;"><label>Subsite Name</label><input type="text" name="subsite_name" class="form-control" required></div>
+                <div class="form-field" style="margin-top:6px;"><label>Display Order</label><input type="number" name="display_order" value="100" class="form-control"></div>
+                <button type="submit" class="btn-access btn-primary-action btn-sm" style="margin-top:8px;">Add Subsite</button>
+            </form>
+        </div>
+
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Site Name</th>
+                    <th>System</th>
+                    <th>Laterality</th>
+                    <th>Source</th>
+                    <th>Status</th>
+                    <th>Subsites</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in sites %}
+                <tr>
+                    <td><strong>{{ s.site_name }}</strong></td>
+                    <td>{{ s.anatomical_system|default:'-' }}</td>
+                    <td>{% if s.laterality_applicable %}Applicable{% else %}N/A{% endif %}</td>
+                    <td><code>{{ s.terminology_source }}</code></td>
+                    <td>{% if s.is_active %}Active{% else %}Inactive{% endif %}</td>
+                    <td>
+                        {% for sub in s.subsites.all %}
+                            <span class="dx-badge">{{ sub.subsite_name }}</span>
+                        {% empty %}
+                            <span class="help-hint">None</span>
+                        {% endfor %}
+                    </td>
+                    <td style="display:flex; gap:4px;">
+                        <form method="post">{% csrf_token %}<input type="hidden" name="action" value="toggle_site"><input type="hidden" name="site_id" value="{{ s.id }}"><button class="btn-access btn-sm">Toggle Active</button></form>
+                        <form method="post">{% csrf_token %}<input type="hidden" name="action" value="delete_site"><input type="hidden" name="site_id" value="{{ s.id }}"><button class="btn-access btn-sm">Delete Unused</button></form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,116 @@
+{% extends 'base.html' %}
+
+{% block title %}Manage Approved Synonyms &amp; Aliases{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🏷️ Manage Approved ICD-11 Synonyms &amp; Histology Aliases</span>
+        <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Terminology Admin</a>
+    </div>
+    <div class="access-panel-body">
+        <p class="help-hint">Aliases and abbreviations require clinical validation (<code>is_validated=True</code>) before appearing in search endpoints.</p>
+        <div class="form-grid">
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>Add ICD-11 Synonym / Abbreviation</span></div>
+                <div class="access-panel-body">
+                    <form method="post">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="add_icd11_synonym">
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>ICD-11 Entity ID (selectable)</label>
+                            <input type="number" name="icd11_entity_id" class="form-control" required>
+                        </div>
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>Synonym / Abbreviation</label>
+                            <input type="text" name="synonym_term" class="form-control" required>
+                        </div>
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>Type</label>
+                            <select name="synonym_type" class="form-control">
+                                <option value="synonym">Approved Synonym</option>
+                                <option value="abbreviation">Clinical Abbreviation</option>
+                                <option value="alternative_spelling">Alternative Spelling</option>
+                            </select>
+                        </div>
+                        <label style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+                            <input type="checkbox" name="is_validated" value="1"> Clinically Validated
+                        </label>
+                        <button type="submit" class="btn-access btn-primary-action btn-sm">Add ICD-11 Synonym</button>
+                    </form>
+                </div>
+            </div>
+
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>Add Histology Alias</span></div>
+                <div class="access-panel-body">
+                    <form method="post">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="add_histology_alias">
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>Histology Term ID</label>
+                            <input type="number" name="histology_term_id" class="form-control" required>
+                        </div>
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>Alias / Abbreviation (e.g. SCC, DLBCL)</label>
+                            <input type="text" name="alias" class="form-control" required>
+                        </div>
+                        <div class="form-field" style="margin-bottom:8px;">
+                            <label>Full Name / Notes</label>
+                            <input type="text" name="full_name" class="form-control">
+                        </div>
+                        <label style="display:flex; align-items:center; gap:6px; margin-bottom:8px;">
+                            <input type="checkbox" name="is_validated" value="1"> Clinically Validated
+                        </label>
+                        <button type="submit" class="btn-access btn-primary-action btn-sm">Add Histology Alias</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <h4 style="margin-top:16px;">Histology Aliases ({{ hist_aliases|length }})</h4>
+        <table class="access-table">
+            <thead><tr><th>Alias</th><th>Linked Histology Term</th><th>Code</th><th>Validated</th><th>Active</th><th>Actions</th></tr></thead>
+            <tbody>
+                {% for al in hist_aliases %}
+                <tr>
+                    <td><strong>{{ al.alias }}</strong></td>
+                    <td>{{ al.histology_term.histology_term }}</td>
+                    <td><code>{{ al.histology_term.histology_code.combined_code }}</code></td>
+                    <td>{% if al.is_validated %}Yes ({{ al.validated_by }}){% else %}Pending{% endif %}</td>
+                    <td>{% if al.is_active %}Active{% else %}Inactive{% endif %}</td>
+                    <td style="display:flex; gap:4px;">
+                        <form method="post">{% csrf_token %}<input type="hidden" name="action" value="validate_histology_alias"><input type="hidden" name="alias_id" value="{{ al.id }}"><button class="btn-access btn-sm">Toggle Validated</button></form>
+                        <form method="post">{% csrf_token %}<input type="hidden" name="action" value="toggle_histology_alias"><input type="hidden" name="alias_id" value="{{ al.id }}"><button class="btn-access btn-sm">Toggle Active</button></form>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6">No histology aliases configured.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <h4 style="margin-top:16px;">ICD-11 Synonyms ({{ icd11_synonyms|length }})</h4>
+        <table class="access-table">
+            <thead><tr><th>Synonym</th><th>Type</th><th>Linked ICD-11</th><th>Validated</th><th>Active</th><th>Actions</th></tr></thead>
+            <tbody>
+                {% for syn in icd11_synonyms %}
+                <tr>
+                    <td><strong>{{ syn.synonym_term }}</strong></td>
+                    <td>{{ syn.get_synonym_type_display }}</td>
+                    <td><code>{{ syn.icd11_entity.code }}</code> {{ syn.icd11_entity.clean_title }}</td>
+                    <td>{% if syn.is_validated %}Yes{% else %}Pending{% endif %}</td>
+                    <td>{% if syn.is_active %}Active{% else %}Inactive{% endif %}</td>
+                    <td style="display:flex; gap:4px;">
+                        <form method="post">{% csrf_token %}<input type="hidden" name="action" value="validate_icd11_synonym"><input type="hidden" name="syn_id" value="{{ syn.id }}"><button class="btn-access btn-sm">Toggle Validated</button></form>
+                        <form method="post">{% csrf_token %}<input type="hidden" name="action" value="toggle_icd11_synonym"><input type="hidden" name="syn_id" value="{{ syn.id }}"><button class="btn-access btn-sm">Toggle Active</button></form>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6">No ICD-11 synonyms configured.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

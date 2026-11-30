@@ -1,0 +1,73 @@
+{% extends 'base.html' %}
+
+{% block title %}ICD-11 Hierarchical Browser{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🌳 ICD-11 MMS Hierarchical Browser</span>
+        <a href="{% url 'dashboard' %}" class="btn-access btn-sm">← Dashboard</a>
+    </div>
+    <div class="access-panel-body">
+        <p class="help-hint">Browse the imported ICD-11 classification hierarchy. Chapters, blocks, and Chapter X extension codes are displayed for structural reference and marked non-selectable.</p>
+        <div id="browser-tree-root">
+            {% for ch in chapters %}
+                <div class="tree-node-row" data-node-id="{{ ch.id }}">
+                    <button type="button" class="btn-access btn-sm js-expand-node" data-id="{{ ch.id }}">+</button>
+                    <span><strong>Chapter {{ ch.chapter_no }}</strong> — {{ ch.clean_title }}{% if ch.is_extension_code %} <em>(Extension Codes — non-selectable standalone)</em>{% endif %}</span>
+                </div>
+                <div class="js-children-box" id="children-{{ ch.id }}" style="display:none; margin-left: 18px;"></div>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.addEventListener('click', function (e) {
+    const btn = e.target.closest('.js-expand-node');
+    if (!btn) return;
+    const nodeId = btn.dataset.id;
+    const box = document.getElementById('children-' + nodeId);
+    if (!box) return;
+    const opening = box.style.display === 'none';
+    box.style.display = opening ? 'block' : 'none';
+    btn.textContent = opening ? '−' : '+';
+    if (opening && !box.dataset.loaded) {
+        box.dataset.loaded = '1';
+        fetch('/terminology/api/icd11/tree/?include_extension=1&parent_id=' + encodeURIComponent(nodeId), { credentials: 'same-origin' })
+            .then(r => r.json())
+            .then(data => {
+                box.innerHTML = '';
+                (data.nodes || []).forEach(n => {
+                    const row = document.createElement('div');
+                    row.className = 'tree-node-row';
+                    if (n.has_children) {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'btn-access btn-sm js-expand-node';
+                        b.dataset.id = n.id;
+                        b.textContent = '+';
+                        row.appendChild(b);
+                    }
+                    const span = document.createElement('span');
+                    const badge = n.is_selectable
+                        ? '<span class="dx-badge status-active">Selectable</span>'
+                        : '<span class="dx-badge">' + n.class_kind + ' (non-selectable)</span>';
+                    span.innerHTML = (n.code ? '<strong>' + n.code + '</strong> — ' : '') + n.clean_title + ' ' + badge;
+                    row.appendChild(span);
+                    box.appendChild(row);
+                    if (n.has_children) {
+                        const cbox = document.createElement('div');
+                        cbox.id = 'children-' + n.id;
+                        cbox.style.display = 'none';
+                        cbox.style.marginLeft = '18px';
+                        box.appendChild(cbox);
+                    }
+                });
+            });
+    }
+});
+</script>
+{% endblock %}

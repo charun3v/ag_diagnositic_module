@@ -1,0 +1,126 @@
+{% extends 'base.html' %}
+
+{% block title %}Diagnosis Details — {{ patient.pt_name }}{% endblock %}
+
+{% block content %}
+<div class="patient-banner">
+    <div>
+        <strong>{{ patient.pt_name }}</strong> [MR: {{ patient.mr_no }}]
+    </div>
+    <div style="display: flex; gap: 6px;">
+        {% if CAN_ENTER_CLINICAL %}
+            <a href="{% url 'diagnosis_edit' dx.diagnosis_id %}" class="btn-access btn-sm">✏️ Edit</a>
+            <a href="{% url 'diagnosis_status_update' dx.diagnosis_id %}" class="btn-access btn-sm">🔄 Update Status</a>
+            <a href="{% url 'diagnosis_relationship_create' dx.diagnosis_id %}" class="btn-access btn-sm">🔗 Link Related Diagnosis</a>
+            {% if dx.is_active %}
+                <a href="{% url 'diagnosis_inactivate' dx.diagnosis_id %}" class="btn-access btn-sm" style="color: #8b0000;">Mark Inactive</a>
+            {% endif %}
+        {% endif %}
+        <a href="{% url 'diagnosis_history' dx.diagnosis_id %}" class="btn-access btn-sm">📜 Audit History</a>
+        <a href="{% url 'patient_detail' patient.mr_no %}?tab=diagnoses" class="btn-access btn-sm">← Back to Patient</a>
+    </div>
+</div>
+
+{% if not dx.is_active %}
+<div class="msg-alert msg-warning">
+    <strong>Inactive / Corrected Record:</strong> {{ dx.inactivation_reason|default:'Marked inactive' }}
+</div>
+{% endif %}
+
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🩺 Clinical Diagnosis Summary</span>
+        <span class="dx-badge {{ dx.clinical_status.css_badge_class }}">{{ dx.clinical_status.badge_symbol }} {{ dx.clinical_status.name }}</span>
+    </div>
+    <div class="access-panel-body">
+        <h3 style="margin-top: 0; color: #003366;">{{ dx.short_display }}</h3>
+        <div class="form-grid">
+            <div><strong>Category:</strong> {{ dx.get_diagnosis_category_display }}</div>
+            <div><strong>ICD-11 Diagnosis:</strong> {{ dx.selected_diagnosis_term }}</div>
+            <div><strong>Date of Diagnosis:</strong> {{ dx.date_of_diagnosis|date:'d-M-Y'|default:dx.get_date_precision_display }} ({{ dx.get_date_precision_display }})</div>
+            <div><strong>Diagnostic Certainty:</strong> <span class="dx-badge cert-{{ dx.diagnostic_certainty.code }}">{{ dx.diagnostic_certainty.name }}</span></div>
+            <div>
+                <strong>Basis of Diagnosis:</strong>
+                {% for b in dx.bases_of_diagnosis.all %}<span class="dx-badge">{{ b.name }}</span> {% empty %}-{% endfor %}
+            </div>
+            <div><strong>Department / Clinician:</strong> {{ dx.diagnosing_department|default:'-' }} / {{ dx.diagnosing_clinician|default:'-' }}</div>
+        </div>
+        {% if dx.clinical_remarks %}
+            <div style="margin-top: 10px;"><strong>Clinical Remarks:</strong> {{ dx.clinical_remarks }}</div>
+        {% endif %}
+
+        {% if details %}
+        <hr style="margin: 14px 0; border: none; border-top: 1px solid #d0d7de;">
+        <h4 style="margin: 0 0 8px 0; color: #003366;">Oncology &amp; Histopathology Details</h4>
+        <div class="form-grid">
+            <div><strong>Primary Anatomical Site:</strong> {{ details.primary_site.site_name|default:'-' }}</div>
+            <div><strong>Anatomical Subsite:</strong> {{ details.anatomical_subsite.subsite_name|default:'-' }}</div>
+            <div><strong>Laterality:</strong> {{ details.get_laterality_display }}</div>
+            <div><strong>Histopathology Availability:</strong> {{ details.histopathology_availability.name|default:'-' }}</div>
+            <div><strong>Selected Histology Term:</strong> {{ details.selected_histology_term_text|default:'Not assigned' }}</div>
+            <div><strong>Histological Grade:</strong> {{ details.histological_grade|default:'-' }}</div>
+            {% if details.integrated_diagnosis %}<div><strong>Integrated Diagnosis:</strong> {{ details.integrated_diagnosis }}</div>{% endif %}
+            {% if details.biopsy_date %}<div><strong>Biopsy Date:</strong> {{ details.biopsy_date|date:'d-M-Y' }}</div>{% endif %}
+            {% if details.histopathology_report_ref %}<div><strong>Pathology Report Ref:</strong> {{ details.histopathology_report_ref }}</div>{% endif %}
+        </div>
+        {% if details.partial_pathology_findings %}
+            <div style="margin-top: 8px;"><strong>Partial/Preliminary Findings:</strong> {{ details.partial_pathology_findings }}</div>
+        {% endif %}
+        {% if details.immunophenotypic_findings %}
+            <div style="margin-top: 8px;"><strong>Immunophenotyping:</strong> {{ details.immunophenotypic_findings }}</div>
+        {% endif %}
+        {% if details.molecular_findings %}
+            <div style="margin-top: 8px;"><strong>Molecular Findings:</strong> {{ details.molecular_findings }}</div>
+        {% endif %}
+        {% if details.histopathology_report_text %}
+            <div style="margin-top: 8px;"><strong>Report Text:</strong><pre style="white-space: pre-wrap; background:#f8f9fa; padding:8px; border:1px solid #d0d7de;">{{ details.histopathology_report_text }}</pre></div>
+        {% endif %}
+        {% endif %}
+
+        <div class="code-secondary-box" style="margin-top: 14px;">
+            <strong>Classification &amp; Registry Identifiers:</strong>
+            Diagnosis UUID: <code>{{ dx.diagnosis_uid }}</code> &bull;
+            ICD-11 Code: <code>{{ dx.selected_icd11_code|default:'—' }}</code> ({{ dx.selected_icd11_version }})
+            {% if details and details.selected_combined_code %}
+                &bull; Morphology: <code>{{ details.selected_morphology_code }}</code>
+                &bull; Behaviour: <code>/{{ details.selected_behaviour_code }}</code> ({{ details.selected_behaviour_description }})
+                &bull; Histology Version: {{ details.selected_histology_version }}
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🔗 Diagnosis Relationships</span>
+        {% if CAN_ENTER_CLINICAL %}
+            <a href="{% url 'diagnosis_relationship_create' dx.diagnosis_id %}" class="btn-access btn-sm">➕ Add Relationship</a>
+        {% endif %}
+    </div>
+    <div class="access-panel-body">
+        {% for rel in outgoing_rels %}
+            <div style="padding: 6px 0; border-bottom: 1px solid #eee; display:flex; justify-content:space-between; align-items:center;">
+                <span>This diagnosis is <strong>{{ rel.get_relationship_type_display }}</strong> &rarr;
+                    <a href="{% url 'diagnosis_detail' rel.target_diagnosis_id %}">{{ rel.target_diagnosis.short_display }}</a>
+                    {% if rel.notes %}<span class="help-hint">({{ rel.notes }})</span>{% endif %}
+                </span>
+                {% if CAN_ENTER_CLINICAL %}
+                <form method="post" action="{% url 'diagnosis_relationship_deactivate' rel.id %}" style="margin:0;">
+                    {% csrf_token %}
+                    <button type="submit" class="btn-access btn-sm">Remove Link</button>
+                </form>
+                {% endif %}
+            </div>
+        {% empty %}
+            <div class="help-hint">No outgoing relationships recorded (e.g. metastasis from, complication of).</div>
+        {% endfor %}
+
+        {% for rel in incoming_rels %}
+            <div style="padding: 6px 0; border-bottom: 1px solid #eee;">
+                <a href="{% url 'diagnosis_detail' rel.source_diagnosis_id %}">{{ rel.source_diagnosis.short_display }}</a>
+                is linked as <strong>{{ rel.get_relationship_type_display }}</strong> of this diagnosis.
+            </div>
+        {% endfor %}
+    </div>
+</div>
+{% endblock %}

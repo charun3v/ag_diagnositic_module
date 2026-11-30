@@ -1,0 +1,152 @@
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🩺 Patient Diagnosis Dashboard</span>
+        {% if CAN_ENTER_CLINICAL %}
+            <a href="{% url 'diagnosis_choose_category' patient.mr_no %}" class="btn-access btn-primary-action">➕ Add Diagnosis</a>
+        {% endif %}
+    </div>
+    <div class="access-panel-body">
+        <div class="filter-pills" role="navigation" aria-label="Filter diagnoses">
+            <a href="?tab=diagnoses&status=all" class="filter-pill {% if status_filter == 'all' %}active{% endif %}">All ({{ status_counts.all }})</a>
+            <a href="?tab=diagnoses&status=active" class="filter-pill {% if status_filter == 'active' %}active{% endif %}">● Active ({{ status_counts.active }})</a>
+            <a href="?tab=diagnoses&status=provisional" class="filter-pill {% if status_filter == 'provisional' %}active{% endif %}">? Provisional ({{ status_counts.provisional }})</a>
+            <a href="?tab=diagnoses&status=confirmed" class="filter-pill {% if status_filter == 'confirmed' %}active{% endif %}">✓ Confirmed ({{ status_counts.confirmed }})</a>
+            <a href="?tab=diagnoses&status=remission" class="filter-pill {% if status_filter == 'remission' %}active{% endif %}">◆ Remission ({{ status_counts.remission }})</a>
+            <a href="?tab=diagnoses&status=resolved" class="filter-pill {% if status_filter == 'resolved' %}active{% endif %}">✓ Resolved ({{ status_counts.resolved }})</a>
+            <a href="?tab=diagnoses&status=inactive" class="filter-pill {% if status_filter == 'inactive' %}active{% endif %}">○ Inactive ({{ status_counts.inactive }})</a>
+        </div>
+
+        <h4 style="margin: 10px 0 6px 0; color: #003366;">Oncological Diagnoses ({{ oncology_diagnoses|length }})</h4>
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Diagnosis Name</th>
+                    <th>Primary Anatomical Site</th>
+                    <th>Laterality</th>
+                    <th>Histopathology</th>
+                    <th>Diagnosis Date</th>
+                    <th>Diagnostic Certainty</th>
+                    <th>Clinical Status</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for dx in oncology_diagnoses %}
+                <tr {% if not dx.is_active %}style="opacity: 0.68;"{% endif %}>
+                    <td>
+                        <strong>{{ dx.short_display }}</strong>
+                        <div class="help-hint">
+                            {{ dx.get_diagnosis_category_display }}
+                            {% if dx.selected_icd11_code %} &bull; ICD-11: {{ dx.selected_icd11_code }}{% endif %}
+                            {% if not dx.is_active %} &bull; <strong>[RECORD INACTIVE]</strong>{% endif %}
+                        </div>
+                        {% for rel in dx.outgoing_relationships.all %}
+                            {% if rel.is_active %}
+                                <div class="help-hint">↳ {{ rel.get_relationship_type_display }}: {{ rel.target_diagnosis.short_display }}</div>
+                            {% endif %}
+                        {% endfor %}
+                    </td>
+                    <td>
+                        {% if dx.oncology_details.primary_site %}
+                            {{ dx.oncology_details.primary_site.site_name }}
+                            {% if dx.oncology_details.anatomical_subsite %}
+                                <div class="help-hint">{{ dx.oncology_details.anatomical_subsite.subsite_name }}</div>
+                            {% endif %}
+                        {% else %}
+                            <span class="help-hint">Not specified</span>
+                        {% endif %}
+                    </td>
+                    <td>{{ dx.oncology_details.get_laterality_display|default:'-' }}</td>
+                    <td>
+                        {% if dx.oncology_details.selected_histology_term_text %}
+                            {{ dx.oncology_details.selected_histology_term_text }}
+                            <div class="help-hint">{{ dx.oncology_details.selected_combined_code }}</div>
+                        {% elif dx.oncology_details.histopathology_availability %}
+                            <span class="dx-badge">{{ dx.oncology_details.histopathology_availability.name }}</span>
+                        {% else %}
+                            <span class="help-hint">Not recorded</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if dx.date_of_diagnosis %}
+                            {{ dx.date_of_diagnosis|date:'d-M-Y' }}
+                            {% if dx.date_precision != 'exact' %}<div class="help-hint">({{ dx.get_date_precision_display }})</div>{% endif %}
+                        {% else %}
+                            <span class="help-hint">{{ dx.get_date_precision_display }}</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <span class="dx-badge cert-{{ dx.diagnostic_certainty.code }}">
+                            {{ dx.diagnostic_certainty.name }}
+                        </span>
+                    </td>
+                    <td>
+                        <span class="dx-badge {{ dx.clinical_status.css_badge_class }}">
+                            <span>{{ dx.clinical_status.badge_symbol }}</span>
+                            <span>{{ dx.clinical_status.name }}</span>
+                        </span>
+                    </td>
+                    <td style="white-space: nowrap;">
+                        <a href="{% url 'diagnosis_detail' dx.diagnosis_id %}" class="btn-access btn-sm">View</a>
+                        {% if CAN_ENTER_CLINICAL %}
+                            <a href="{% url 'diagnosis_edit' dx.diagnosis_id %}" class="btn-access btn-sm">Edit</a>
+                            <a href="{% url 'diagnosis_status_update' dx.diagnosis_id %}" class="btn-access btn-sm">Status</a>
+                        {% endif %}
+                        <a href="{% url 'diagnosis_history' dx.diagnosis_id %}" class="btn-access btn-sm">History</a>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="8">No oncological diagnoses match this filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+
+        <h4 style="margin: 18px 0 6px 0; color: #003366;">Other Medical Diagnoses &amp; Comorbidities ({{ other_diagnoses|length }})</h4>
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Diagnosis Name</th>
+                    <th>Diagnosis Date</th>
+                    <th>Diagnostic Certainty</th>
+                    <th>Clinical Status</th>
+                    <th>ICD-11 Code</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for dx in other_diagnoses %}
+                <tr {% if not dx.is_active %}style="opacity: 0.68;"{% endif %}>
+                    <td>
+                        <strong>{{ dx.short_display }}</strong>
+                        {% if not dx.is_active %}<span class="dx-badge status-inactive">Inactive Record</span>{% endif %}
+                        {% for rel in dx.outgoing_relationships.all %}
+                            {% if rel.is_active %}
+                                <div class="help-hint">↳ {{ rel.get_relationship_type_display }}: {{ rel.target_diagnosis.short_display }}</div>
+                            {% endif %}
+                        {% endfor %}
+                    </td>
+                    <td>{{ dx.date_of_diagnosis|date:'d-M-Y'|default:dx.get_date_precision_display }}</td>
+                    <td><span class="dx-badge cert-{{ dx.diagnostic_certainty.code }}">{{ dx.diagnostic_certainty.name }}</span></td>
+                    <td>
+                        <span class="dx-badge {{ dx.clinical_status.css_badge_class }}">
+                            <span>{{ dx.clinical_status.badge_symbol }}</span>
+                            <span>{{ dx.clinical_status.name }}</span>
+                        </span>
+                    </td>
+                    <td><code>{{ dx.selected_icd11_code|default:'-' }}</code></td>
+                    <td style="white-space: nowrap;">
+                        <a href="{% url 'diagnosis_detail' dx.diagnosis_id %}" class="btn-access btn-sm">View</a>
+                        {% if CAN_ENTER_CLINICAL %}
+                            <a href="{% url 'diagnosis_edit' dx.diagnosis_id %}" class="btn-access btn-sm">Edit</a>
+                            <a href="{% url 'diagnosis_status_update' dx.diagnosis_id %}" class="btn-access btn-sm">Status</a>
+                        {% endif %}
+                        <a href="{% url 'diagnosis_history' dx.diagnosis_id %}" class="btn-access btn-sm">History</a>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6">No other medical diagnoses match this filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>

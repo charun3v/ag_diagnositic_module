@@ -1,0 +1,229 @@
+from django import forms
+from django.core.exceptions import ValidationError
+
+from terminology.models import (
+    AnatomicalSite,
+    AnatomicalSubsite,
+    BasisOfDiagnosis,
+    ClinicalStatus,
+    DiagnosticCertainty,
+    HistologicalGrade,
+    HistologyTerm,
+    HistopathologyAvailability,
+    ICD11Entity,
+)
+from diagnosis.models import (
+    DiagnosisRelationship,
+    OncologyDiagnosisDetails,
+    PatientDiagnosis,
+)
+from diagnosis.services import validate_basis_vs_histopathology
+
+
+class DiagnosisEntryForm(forms.Form):
+    """
+    Unified dynamic diagnosis entry/edit form supporting Solid Tumours,
+    Haematolymphoid Neoplasms, CNS Tumours, and Other Medical Conditions
+    across Diagnosis-first, Site-first, and Histology-first workflows.
+    """
+    diagnosis_category = forms.ChoiceField(choices=PatientDiagnosis.CATEGORY_CHOICES)
+    entry_workflow = forms.ChoiceField(
+        choices=PatientDiagnosis.WORKFLOW_CHOICES,
+        initial='diagnosis_first',
+        required=False,
+    )
+
+    icd11_entity_id = forms.IntegerField(widget=forms.HiddenInput(), required=True)
+    selected_diagnosis_term = forms.CharField(max_length=500, required=False, widget=forms.HiddenInput())
+
+    # Oncology-specific fields (conditionally required/visible by category)
+    primary_site = forms.ModelChoiceField(
+        queryset=AnatomicalSite.objects.filter(is_active=True),
+        required=False,
+        empty_label='-- Select local anatomical site --',
+    )
+    anatomical_subsite = forms.ModelChoiceField(
+        queryset=AnatomicalSubsite.objects.filter(is_active=True),
+        required=False,
+        empty_label='-- Select anatomical subsite --',
+    )
+    laterality = forms.ChoiceField(
+        choices=OncologyDiagnosisDetails.LATERALITY_CHOICES,
+        required=False,
+        initial='not_applicable',
+    )
+
+    histopathology_availability = forms.ModelChoiceField(
+        queryset=HistopathologyAvailability.objects.filter(is_active=True),
+        required=False,
+        empty_label='-- Select histopathology availability --',
+    )
+    histology_term_id = forms.IntegerField(widget=forms.HiddenInput(), required=False)
+
+    histological_grade = forms.ModelChoiceField(
+        queryset=HistologicalGrade.objects.filter(is_active=True),
+        required=False,
+        empty_label='-- Select grade (if assessed) --',
+    )
+    grading_system_used = forms.CharField(max_length=100, required=False)
+
+    integrated_diagnosis = forms.CharField(max_length=500, required=False)
+    immunophenotypic_findings = forms.CharField(widget=forms.Textarea(attrs={'rows': 2}), required=False)
+    molecular_findings = forms.CharField(widget=forms.Textarea(attrs={'rows': 2}), required=False)
+
+    biopsy_date = forms.DateField(required=False, widget=forms.DateInput(attrs={'type': 'date'}))
+    histopathology_confirmation_date = forms.DateField(required=False, widget=forms.DateInput(attrs={'type': 'date'}))
+    histopathology_report_ref = forms.CharField(max_length=150, required=False)
+    histopathology_report_text = forms.CharField(widget=forms.Textarea(attrs={'rows': 3}), required=False)
+    partial_pathology_findings = forms.CharField(widget=forms.Textarea(attrs={'rows': 2}), required=False)
+    pathology_remarks = forms.CharField(widget=forms.Textarea(attrs={'rows': 2}), required=False)
+
+    # Clinical metadata fields
+    date_of_diagnosis = forms.DateField(required=False, widget=forms.DateInput(attrs={'type': 'date'}))
+    date_precision = forms.ChoiceField(
+        choices=PatientDiagnosis.DATE_PRECISION_CHOICES,
+        initial='exact',
+    )
+    diagnostic_certainty = forms.ModelChoiceField(
+        queryset=DiagnosticCertainty.objects.filter(is_active=True),
+        required=True,
+        empty_label=None,
+    )
+    bases_of_diagnosis = forms.ModelMultipleChoiceField(
+        queryset=BasisOfDiagnosis.objects.filter(is_active=True),
+        widget=forms.CheckboxSelectMultiple(),
+        required=False,
+    )
+    clinical_status = forms.ModelChoiceField(
+        queryset=ClinicalStatus.objects.filter(is_active=True),
+        required=True,
+        empty_label=None,
+    )
+    diagnosing_department = forms.CharField(max_length=150, required=False)
+    diagnosing_clinician = forms.CharField(max_length=150, required=False)
+    clinical_remarks = forms.CharField(widget=forms.Textarea(attrs={'rows': 2}), required=False)
+
+    generated_preview = forms.CharField(max_length=700, required=False)
+    preview_confirmed = forms.BooleanField(required=False)
+    modification_reason = forms.CharField(max_length=255, required=False)
+
+    def __init__(self, *args, **kwargs):
+        self.instance = kwargs.pop('instance', None)
+        super().__init__(*args, **kwargs)
+        for name, field in self.fields.items():
+            if isinstance(field.widget, (forms.Select, forms.TextInput, forms.DateInput, forms.Textarea)):
+                existing_cls = field.widget.attrs.get('class', '')
+                field.widget.attrs['class'] = f"{existing_cls} form-control".strip()
+
+    def clean_icd11_entity_id(self):
+        ent_id = self.cleaned_data.get('icd11_entity_id')
+        try:
+            ent = ICD11Entity.objects.get(pk=ent_id)
+        except ICD11Entity.DoesNotExist:
+            raise ValidationError('Selected ICD-11 diagnosis record does not exist.')
+        if ent.is_extension_code:
+            raise ValidationError('Chapter X extension codes cannot be selected as standalone diagnoses.')
+        if not ent.is_selectable or ent.class_kind in ('chapter', 'block'):
+            raise ValidationError('Chapters and classification blocks cannot be selected as clinical diagnoses.')
+        self.cleaned_data['icd11_entity'] = ent
+        return ent_id
+
+    def clean_histology_term_id(self):
+        term_id = self.cleaned_data.get('histology_term_id')
+        if not term_id:
+            self.cleaned_data['histology_term'] = None
+            return None
+        try:
+            term = HistologyTerm.objects.select_related('histology_code', 'histology_code__behaviour').get(pk=term_id)
+        except HistologyTerm.DoesNotExist:
+            raise ValidationError('Selected histopathology term does not exist.')
+        self.cleaned_data['histology_term'] = term
+        return term_id
+
+    def clean(self):
+        cleaned = super().clean()
+        category = cleaned.get('diagnosis_category')
+        primary_site = cleaned.get('primary_site')
+        subsite = cleaned.get('anatomical_subsite')
+        histo_avail = cleaned.get('histopathology_availability')
+        histo_term = cleaned.get('histology_term')
+        bases = cleaned.get('bases_of_diagnosis')
+        date_prec = cleaned.get('date_precision')
+        diag_date = cleaned.get('date_of_diagnosis')
+
+        if diag_date:
+            from datetime import date
+            if diag_date > date.today():
+                self.add_error('date_of_diagnosis', 'Date of diagnosis cannot be in the future.')
+        elif date_prec == 'exact':
+            self.add_error('date_of_diagnosis', "Provide diagnosis date or change Date Precision to 'Date unknown'.")
+
+        if category != PatientDiagnosis.CATEGORY_OTHER:
+            if subsite and primary_site and subsite.anatomical_site_id != primary_site.id:
+                self.add_error('anatomical_subsite', 'Selected subsite does not belong to the chosen primary anatomical site.')
+            elif subsite and not primary_site:
+                self.add_error('primary_site', 'Select a primary anatomical site before choosing a subsite.')
+
+            for msg in validate_basis_vs_histopathology(bases, histo_avail, histo_term):
+                self.add_error(None, msg)
+
+            if histo_term and not histo_avail:
+                # Default availability to 'Available' if user picked a histology term via histology-first workflow
+                avail_obj = HistopathologyAvailability.objects.filter(code='available').first()
+                if avail_obj:
+                    cleaned['histopathology_availability'] = avail_obj
+        else:
+            # Other medical condition: validate basis without oncology histopathology
+            for msg in validate_basis_vs_histopathology(bases, None, None):
+                self.add_error(None, msg)
+
+        return cleaned
+
+
+class ClinicalStatusUpdateForm(forms.Form):
+    clinical_status = forms.ModelChoiceField(
+        queryset=ClinicalStatus.objects.filter(is_active=True),
+        empty_label=None,
+        widget=forms.Select(attrs={'class': 'form-control'}),
+    )
+    effective_date = forms.DateField(
+        required=True,
+        widget=forms.DateInput(attrs={'type': 'date', 'class': 'form-control'}),
+    )
+    reason = forms.CharField(
+        max_length=255,
+        required=True,
+        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Clinical reason for status change'}),
+    )
+
+
+class DiagnosisRelationshipForm(forms.ModelForm):
+    class Meta:
+        model = DiagnosisRelationship
+        fields = ['target_diagnosis', 'relationship_type', 'notes']
+        widgets = {
+            'target_diagnosis': forms.Select(attrs={'class': 'form-control'}),
+            'relationship_type': forms.Select(attrs={'class': 'form-control'}),
+            'notes': forms.Textarea(attrs={'class': 'form-control', 'rows': 2}),
+        }
+
+    def __init__(self, *args, source_diagnosis: PatientDiagnosis, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.source_diagnosis = source_diagnosis
+        self.instance.source_diagnosis = source_diagnosis
+        self.fields['target_diagnosis'].queryset = (
+            PatientDiagnosis.objects.filter(patient=source_diagnosis.patient, is_active=True)
+            .exclude(pk=source_diagnosis.pk)
+            .order_by('-date_of_diagnosis', '-created_at')
+        )
+        self.fields['target_diagnosis'].label_from_instance = (
+            lambda obj: f"[{obj.selected_icd11_code or obj.get_diagnosis_category_display()}] {obj.short_display}"
+        )
+
+
+class DiagnosisInactivateForm(forms.Form):
+    inactivation_reason = forms.CharField(
+        max_length=255,
+        required=True,
+        widget=forms.TextInput(attrs={'class': 'form-control', 'placeholder': 'Reason for marking record inactive / erroneous'}),
+    )

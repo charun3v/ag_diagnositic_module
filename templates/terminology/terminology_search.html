@@ -1,0 +1,59 @@
+{% extends 'base.html' %}
+
+{% block title %}Search Terminology Records{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🔍 Search Central Terminology Records</span>
+        <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Terminology Admin</a>
+    </div>
+    <div class="access-panel-body">
+        <form method="get" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+            <input type="text" name="q" value="{{ query }}" class="form-control" style="max-width:340px;" placeholder="Code, diagnosis, histology, or synonym...">
+            <select name="scope" class="form-control" style="max-width:200px;">
+                <option value="all" {% if scope == 'all' %}selected{% endif %}>All Terminology</option>
+                <option value="icd11" {% if scope == 'icd11' %}selected{% endif %}>ICD-11 Only</option>
+                <option value="histology" {% if scope == 'histology' %}selected{% endif %}>Histology Only</option>
+            </select>
+            <button type="submit" class="btn-access btn-primary-action">Search</button>
+        </form>
+
+        {% if icd11_results %}
+        <h4>ICD-11 Selectable Diagnoses ({{ icd11_results|length }})</h4>
+        <table class="access-table" style="margin-bottom:14px;">
+            <thead><tr><th>Code</th><th>Title</th><th>Chapter</th><th>Group</th><th>Version</th></tr></thead>
+            <tbody>
+                {% for r in icd11_results %}
+                <tr>
+                    <td><code>{{ r.code }}</code></td>
+                    <td>{{ r.clean_title }} {% if r.matched_synonym %}<span class="dx-badge">Syn: {{ r.matched_synonym }}</span>{% endif %}</td>
+                    <td>Ch. {{ r.chapter_no }}</td>
+                    <td>{{ r.group_label|default:'-' }}</td>
+                    <td>{{ r.source_version }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+
+        {% if hist_results %}
+        <h4>Histopathology Terms ({{ hist_results|length }})</h4>
+        <table class="access-table">
+            <thead><tr><th>Code</th><th>Histology Term</th><th>Preferred?</th><th>Behaviour</th><th>Version</th></tr></thead>
+            <tbody>
+                {% for h in hist_results %}
+                <tr>
+                    <td><code>{{ h.combined_code }}</code></td>
+                    <td>{{ h.histology_term }} {% if h.matched_alias %}<span class="dx-badge">Alias: {{ h.matched_alias }}</span>{% endif %}</td>
+                    <td>{% if h.is_preferred %}Preferred{% else %}Synonym{% endif %}</td>
+                    <td>/{{ h.behaviour_code }} — {{ h.behaviour_description }}</td>
+                    <td>{{ h.source_version }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

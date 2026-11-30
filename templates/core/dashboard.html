@@ -1,0 +1,89 @@
+{% extends 'base.html' %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🏥 Diagnosis &amp; Histopathology Module Overview</span>
+        <div style="display: flex; gap: 6px;">
+            {% if CAN_ENTER_CLINICAL %}
+                <a href="{% url 'patient_create' %}" class="btn-access btn-primary-action btn-sm">➕ New Patient</a>
+            {% endif %}
+            {% if CAN_MANAGE_TERMINOLOGY %}
+                <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">⚙️ Terminology Console</a>
+            {% endif %}
+        </div>
+    </div>
+    <div class="access-panel-body">
+        <div class="form-grid" style="margin-bottom: 12px;">
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-body">
+                    <div class="help-hint">Registered Patients</div>
+                    <div style="font-size: 22px; font-weight: 700; color: #003366;">{{ stats.patient_count }}</div>
+                </div>
+            </div>
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-body">
+                    <div class="help-hint">Active Patient Diagnoses</div>
+                    <div style="font-size: 22px; font-weight: 700; color: #003366;">{{ stats.diagnosis_count }}</div>
+                </div>
+            </div>
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-body">
+                    <div class="help-hint">Selectable ICD-11 Categories</div>
+                    <div style="font-size: 22px; font-weight: 700; color: #107c41;">{{ stats.icd11_selectable_count }}</div>
+                </div>
+            </div>
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-body">
+                    <div class="help-hint">Histopathology Terms (ICD-O-3)</div>
+                    <div style="font-size: 22px; font-weight: 700; color: #107c41;">{{ stats.histology_term_count }}</div>
+                </div>
+            </div>
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-body">
+                    <div class="help-hint">Local Anatomical Sites (Phase 1)</div>
+                    <div style="font-size: 22px; font-weight: 700; color: #003366;">{{ stats.site_count }}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>👤 Recent Patients (Open Patient Details &rarr; Diagnoses Tab)</span>
+        <a href="{% url 'patient_list' %}" class="btn-access btn-sm">View All Patients</a>
+    </div>
+    <div class="access-panel-body">
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>MR No.</th>
+                    <th>Patient Name</th>
+                    <th>Sex / Age</th>
+                    <th>Primary Diagnosis Summary</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for pt in patients %}
+                <tr>
+                    <td><strong>{{ pt.mr_no }}</strong></td>
+                    <td>{{ pt.pt_name }}</td>
+                    <td>{{ pt.sex }} / {{ pt.age|default:'-' }}y</td>
+                    <td>{{ pt.diagnosis_summary }}</td>
+                    <td>
+                        <a href="{% url 'patient_detail' pt.mr_no %}?tab=diagnoses" class="btn-access btn-primary-action btn-sm">Diagnoses Tab</a>
+                        {% if CAN_ENTER_CLINICAL %}
+                        <a href="{% url 'diagnosis_choose_category' pt.mr_no %}" class="btn-access btn-sm">➕ Add Diagnosis</a>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="5">No patients registered yet.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

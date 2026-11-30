@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+
+{% block title %}Add Diagnosis — {{ patient.pt_name }}{% endblock %}
+
+{% block content %}
+<div class="patient-banner">
+    <div><strong>{{ patient.pt_name }}</strong> [MR: {{ patient.mr_no }}]</div>
+    <a href="{% url 'patient_detail' patient.mr_no %}?tab=diagnoses" class="btn-access btn-sm">← Back to Diagnoses</a>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>➕ Select Diagnosis Category</span>
+    </div>
+    <div class="access-panel-body">
+        <p class="help-hint" style="margin-top:0;">Choose the clinical category to open the tailored diagnosis entry form. You can save provisional diagnoses even when investigations are pending.</p>
+        <div class="category-grid">
+            <a href="{% url 'diagnosis_create' patient.mr_no %}?category=solid_tumour" class="category-card">
+                <h3>1. Solid tumour</h3>
+                <p>Carcinomas, sarcomas, melanomas, benign or uncertain solid neoplasms with anatomical site, laterality &amp; histopathology.</p>
+            </a>
+            <a href="{% url 'diagnosis_create' patient.mr_no %}?category=haematolymphoid" class="category-card">
+                <h3>2. Haematolymphoid neoplasm</h3>
+                <p>Lymphomas, leukaemias, myelodysplastic &amp; plasma cell neoplasms with histology-first or diagnosis-first entry and optional immunophenotyping.</p>
+            </a>
+            <a href="{% url 'diagnosis_create' patient.mr_no %}?category=cns_tumour" class="category-card">
+                <h3>3. CNS tumour</h3>
+                <p>Brain &amp; spinal cord neoplasms (biopsy-proven or clinically/radiologically diagnosed without biopsy), CNS WHO grade &amp; integrated diagnosis.</p>
+            </a>
+            <a href="{% url 'diagnosis_create' patient.mr_no %}?category=other_medical" class="category-card">
+                <h3>4. Other medical condition</h3>
+                <p>Comorbidities, general medical conditions, and treatment-related complications (simplified ICD-11 form without oncology/histopathology fields).</p>
+            </a>
+        </div>
+    </div>
+</div>
+{% endblock %}

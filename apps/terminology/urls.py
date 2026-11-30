@@ -1,0 +1,23 @@
+from django.urls import path
+from terminology import views
+
+urlpatterns = [
+    # Search & Lookup APIs (server-side autocomplete & tree browsing)
+    path('api/icd11/search/', views.api_icd11_search, name='api_icd11_search'),
+    path('api/icd11/tree/', views.api_icd11_tree, name='api_icd11_tree'),
+    path('api/histology/search/', views.api_histology_search, name='api_histology_search'),
+    path('api/sites/subsites/', views.api_anatomical_subsites, name='api_anatomical_subsites'),
+
+    # Hierarchical ICD-11 Browser
+    path('icd11/browser/', views.icd11_browser_view, name='icd11_browser'),
+
+    # Administrative Terminology Management
+    path('admin-console/', views.terminology_admin_dashboard, name='terminology_admin_dashboard'),
+    path('admin-console/import/', views.terminology_import_upload, name='terminology_import_upload'),
+    path('admin-console/imports/', views.terminology_import_history_view, name='terminology_import_history'),
+    path('admin-console/imports/<int:import_id>/', views.terminology_import_detail_view, name='terminology_import_detail'),
+    path('admin-console/search/', views.terminology_search_view, name='terminology_search'),
+    path('admin-console/synonyms/', views.synonyms_manage_view, name='terminology_synonyms_manage'),
+    path('admin-console/sites/', views.sites_manage_view, name='terminology_sites_manage'),
+    path('admin-console/lookups/', views.lookups_manage_view, name='terminology_lookups_manage'),
+]

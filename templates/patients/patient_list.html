@@ -1,0 +1,49 @@
+{% extends 'base.html' %}
+
+{% block title %}Patients — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>👥 Patient Directory</span>
+        {% if CAN_ENTER_CLINICAL %}
+            <a href="{% url 'patient_create' %}" class="btn-access btn-primary-action btn-sm">➕ Register Patient</a>
+        {% endif %}
+    </div>
+    <div class="access-panel-body">
+        <form method="get" style="display: flex; gap: 8px; margin-bottom: 12px;">
+            <input type="text" name="q" value="{{ query }}" class="form-control" style="max-width: 340px;" placeholder="Search by MR No., Patient Name, or Phone...">
+            <button type="submit" class="btn-access btn-primary-action">Search</button>
+            {% if query %}<a href="{% url 'patient_list' %}" class="btn-access">Clear</a>{% endif %}
+        </form>
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>MR No.</th>
+                    <th>Patient Name</th>
+                    <th>Sex / Age</th>
+                    <th>Consultant</th>
+                    <th>Active Diagnosis Summary</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for pt in patients %}
+                <tr>
+                    <td><strong>{{ pt.mr_no }}</strong></td>
+                    <td>{{ pt.pt_name }}</td>
+                    <td>{{ pt.sex }} / {{ pt.age|default:'-' }}y</td>
+                    <td>{{ pt.primary_consultant|default:'-' }}</td>
+                    <td>{{ pt.diagnosis_summary }}</td>
+                    <td>
+                        <a href="{% url 'patient_detail' pt.mr_no %}?tab=diagnoses" class="btn-access btn-primary-action btn-sm">Open Record</a>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6">No matching patients found.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

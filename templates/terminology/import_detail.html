@@ -1,0 +1,38 @@
+{% extends 'base.html' %}
+
+{% block title %}Import Validation Report #{{ history.id }}{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>📋 Validation Report: {{ history.source_filename }} ({{ history.get_status_display }})</span>
+        <a href="{% url 'terminology_import_history' %}" class="btn-access btn-sm">← Import History</a>
+    </div>
+    <div class="access-panel-body">
+        <pre style="background:#f8f9fa; padding:10px; border:1px solid #d0d7de;">{{ history.summary_report }}</pre>
+        <h4>Validation Warnings &amp; Errors ({{ issues|length }})</h4>
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Row</th>
+                    <th>Severity</th>
+                    <th>Code / Key</th>
+                    <th>Message</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for issue in issues %}
+                <tr>
+                    <td>{{ issue.row_number|default:'-' }}</td>
+                    <td><strong>{{ issue.severity|upper }}</strong></td>
+                    <td><code>{{ issue.code_or_key|default:'-' }}</code></td>
+                    <td>{{ issue.message }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="4">No validation warnings or errors.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

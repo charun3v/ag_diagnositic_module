@@ -1,0 +1,76 @@
+{% extends 'base.html' %}
+
+{% block title %}{{ patient.pt_name }} [{{ patient.mr_no }}] — Patient Record{% endblock %}
+
+{% block content %}
+<div class="patient-banner">
+    <div>
+        <span style="font-size: 18px; font-weight: 700;">{{ patient.pt_name }}</span>
+        <span style="margin-left: 10px; background: #fff; color: #003366; padding: 2px 7px; font-weight: 700;">MR No: {{ patient.mr_no }}</span>
+        <span style="margin-left: 10px; font-size: 12px;">
+            {{ patient.sex }} | Age: {{ patient.age|default:'-' }}y | Reg: {{ patient.date_of_registration|date:'d-M-Y' }}
+        </span>
+    </div>
+    <div style="font-size: 12px; text-align: right;">
+        <div>Consultant: <strong>{{ patient.primary_consultant|default:'Unassigned' }}</strong></div>
+        <div>Independent Primary Malignancies: <strong>{{ primary_malignancy_count }}</strong></div>
+    </div>
+</div>
+
+<div class="access-tabs" role="tablist">
+    <a href="?tab=diagnoses" class="access-tab {% if active_tab == 'diagnoses' %}active{% endif %}">🩺 Diagnoses ({{ status_counts.all }})</a>
+    <a href="?tab=overview" class="access-tab {% if active_tab == 'overview' %}active{% endif %}">📋 Demographics &amp; Overview</a>
+    <a href="?tab=treatments" class="access-tab {% if active_tab == 'treatments' %}active{% endif %}">🔗 Treatment Module Integration</a>
+</div>
+
+{% if active_tab == 'overview' %}
+    <div class="access-panel">
+        <div class="access-panel-header"><span>Demographics &amp; Registration Summary</span></div>
+        <div class="access-panel-body">
+            <div class="form-grid">
+                <div><strong>MR No.:</strong> {{ patient.mr_no }}</div>
+                <div><strong>Name:</strong> {{ patient.pt_name }}</div>
+                <div><strong>Sex / Age:</strong> {{ patient.sex }} / {{ patient.age|default:'-' }}y</div>
+                <div><strong>Phone:</strong> {{ patient.phone|default:'-' }}</div>
+                <div class="full-width"><strong>Address:</strong> {{ patient.address|default:'-' }}</div>
+                <div class="full-width"><strong>Notes:</strong> {{ patient.notes|default:'-' }}</div>
+            </div>
+        </div>
+    </div>
+{% elif active_tab == 'treatments' %}
+    <div class="access-panel">
+        <div class="access-panel-header"><span>Treatment Module Integration Points (Phase 1 Ready)</span></div>
+        <div class="access-panel-body">
+            <p class="help-hint">Each <code>PatientDiagnosis</code> exposes a stable UUID (<code>diagnosis_uid</code>) and primary key for linking OPD encounters, IPD admissions, EBRT courses, Brachytherapy, Chemotherapy, Surgery, and MDT discussions without duplicating terminology tables.</p>
+            <table class="access-table">
+                <thead>
+                    <tr>
+                        <th>Diagnosis</th>
+                        <th>Stable UUID</th>
+                        <th>Linked Modules</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for dx in oncology_diagnoses %}
+                    <tr>
+                        <td>{{ dx.short_display }}</td>
+                        <td><code>{{ dx.diagnosis_uid }}</code></td>
+                        <td>
+                            {% for link in dx.treatment_links.all %}
+                                <span class="dx-badge">{{ link.get_module_type_display }} #{{ link.external_record_id }} ({{ link.get_designation_display }})</span>
+                            {% empty %}
+                                <span class="help-hint">Ready for OPD / IPD / EBRT / Brachy / Chemo / Surgery / MDT linkage</span>
+                            {% endfor %}
+                        </td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="3">No oncological diagnoses recorded yet.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+{% else %}
+    {% include 'diagnosis/patient_diagnoses_tab.html' %}
+{% endif %}
+{% endblock %}

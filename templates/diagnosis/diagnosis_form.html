@@ -1,0 +1,326 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}{% if is_edit %}Edit{% else %}Add{% endif %} Diagnosis — {{ patient.pt_name }}{% endblock %}
+
+{% block content %}
+<div class="patient-banner">
+    <div>
+        <strong>{{ patient.pt_name }}</strong> [MR: {{ patient.mr_no }}] &bull;
+        <span>{% if is_edit %}Editing Diagnosis #{{ diagnosis.diagnosis_id }}{% else %}New Clinical Diagnosis{% endif %}</span>
+    </div>
+    <a href="{% url 'patient_detail' patient.mr_no %}?tab=diagnoses" class="btn-access btn-sm">← Back to Patient</a>
+</div>
+
+<form method="post" id="dx-entry-form" novalidate>
+    {% csrf_token %}
+
+    {% if form.non_field_errors %}
+        <div class="msg-alert msg-error">
+            {% for err in form.non_field_errors %}<div>{{ err }}</div>{% endfor %}
+        </div>
+    {% endif %}
+
+    <!-- Top Control Bar: Category & Entry Workflow -->
+    <div class="access-panel">
+        <div class="access-panel-header">
+            <span>Diagnosis Category &amp; Entry Workflow</span>
+        </div>
+        <div class="access-panel-body">
+            <div class="form-grid">
+                <div class="form-field">
+                    <label for="id_diagnosis_category">Diagnosis Category *</label>
+                    {{ form.diagnosis_category }}
+                    <span class="help-hint">Controls form sections; does not replace ICD-11 or histopathology.</span>
+                </div>
+                <div class="form-field oncology-only">
+                    <label>Preferred Entry Workflow</label>
+                    {{ form.entry_workflow.as_hidden }}
+                    <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                        <button type="button" data-workflow-btn="diagnosis_first" class="btn-access btn-sm {% if workflow == 'diagnosis_first' %}btn-primary-action{% endif %}">A. Diagnosis-first</button>
+                        <button type="button" data-workflow-btn="site_first" class="btn-access btn-sm {% if workflow == 'site_first' %}btn-primary-action{% endif %}">B. Site-first</button>
+                        <button type="button" data-workflow-btn="histology_first" class="btn-access btn-sm {% if workflow == 'histology_first' %}btn-primary-action{% endif %}">C. Histology-first</button>
+                    </div>
+                    <span class="help-hint">Switching workflow preserves all entered values.</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Flex container allowing smooth workflow ordering without losing DOM state -->
+    <div style="display: flex; flex-direction: column;">
+
+        <!-- Card 1: ICD-11 Diagnosis Search & Hierarchical Browse -->
+        <div class="access-panel" id="card-icd11">
+            <div class="access-panel-header">
+                <span>ICD-11 Diagnosis Classification *</span>
+                <button type="button" id="open-icd11-tree-btn" class="btn-access btn-sm">🌳 Browse ICD-11 Hierarchy</button>
+            </div>
+            <div class="access-panel-body">
+                {{ form.icd11_entity_id }}
+                {{ form.selected_diagnosis_term }}
+                <div class="form-field">
+                    <label for="icd11-search-input">Search ICD-11 Diagnosis (by name, ICD-11 code, or approved synonym)</label>
+                    <div class="autocomplete-wrapper">
+                        <input type="text" id="icd11-search-input" class="form-control" autocomplete="off"
+                               placeholder="Type diagnosis name or code (e.g. 2C61, Glioblastoma, 5A11, Diabetes)...">
+                        <div id="icd11-search-results" class="autocomplete-results" role="listbox"></div>
+                    </div>
+                    {% if form.icd11_entity_id.errors %}
+                        <div class="field-error">{{ form.icd11_entity_id.errors|join:", " }}</div>
+                    {% endif %}
+                    <div id="icd11-selected-chip" class="selected-chip" style="{% if not selected_icd11 %}display:none;{% endif %}">
+                        {% if selected_icd11 %}
+                            <div><strong>{{ selected_icd11.code }}</strong> — {{ selected_icd11.clean_title }}</div>
+                            <button type="button" class="btn-access btn-sm" data-clear-ac>Clear</button>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Card 2: Local Anatomical Site, Subsite & Laterality (Oncology Only) -->
+        <div class="access-panel oncology-only" id="card-site">
+            <div class="access-panel-header">
+                <span>Anatomical Location (Local Phase 1 Reference)</span>
+            </div>
+            <div class="access-panel-body">
+                <div class="form-grid">
+                    <div class="form-field">
+                        <label for="id_primary_site" id="label-primary-site">Primary Anatomical Site</label>
+                        {{ form.primary_site }}
+                        {% if form.primary_site.errors %}<div class="field-error">{{ form.primary_site.errors|join:", " }}</div>{% endif %}
+                    </div>
+                    <div class="form-field">
+                        <label for="id_anatomical_subsite">Anatomical Subsite</label>
+                        {{ form.anatomical_subsite }}
+                        {% if form.anatomical_subsite.errors %}<div class="field-error">{{ form.anatomical_subsite.errors|join:", " }}</div>{% endif %}
+                    </div>
+                    <div class="form-field" id="field-laterality">
+                        <label for="id_laterality">Laterality</label>
+                        {{ form.laterality }}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Card 3: Histopathology & Integrated / Molecular Details (Oncology Only) -->
+        <div class="access-panel oncology-only" id="card-histo">
+            <div class="access-panel-header">
+                <span>Histopathology &amp; Tumour Behaviour</span>
+            </div>
+            <div class="access-panel-body">
+                {{ form.histology_term_id }}
+                <div class="form-grid" style="margin-bottom: 10px;">
+                    <div class="form-field">
+                        <label for="id_histopathology_availability">Histopathology Availability</label>
+                        {{ form.histopathology_availability }}
+                        <span class="help-hint">Do not assign an artificial histology code when pending or not performed.</span>
+                    </div>
+                    <div class="form-field">
+                        <label for="id_histological_grade">Histological Grade (where applicable)</label>
+                        {{ form.histological_grade }}
+                    </div>
+                </div>
+
+                <div id="histo-available-fields">
+                    <div class="form-field" style="margin-bottom: 10px;">
+                        <label for="histology-search-input">Search Histopathology (name, morphology code, e.g. 8070/3, or validated alias like SCC, DLBCL, GBM)</label>
+                        <div class="autocomplete-wrapper">
+                            <input type="text" id="histology-search-input" class="form-control" autocomplete="off"
+                                   placeholder="Type histology term, morphology/behaviour code, or alias...">
+                            <div id="histology-search-results" class="autocomplete-results" role="listbox"></div>
+                        </div>
+                        {% if form.histology_term_id.errors %}<div class="field-error">{{ form.histology_term_id.errors|join:", " }}</div>{% endif %}
+                        <div id="histology-selected-chip" class="selected-chip" style="{% if not selected_histology %}display:none;{% endif %}">
+                            {% if selected_histology %}
+                                <div><strong>{{ selected_histology.histology_term }}</strong> — {{ selected_histology.histology_code.combined_code }} ({{ selected_histology.histology_code.behaviour.description }})</div>
+                                <button type="button" class="btn-access btn-sm" data-clear-ac>Clear</button>
+                            {% endif %}
+                        </div>
+                    </div>
+
+                    <div class="form-grid" style="margin-bottom: 10px;">
+                        <div class="form-field">
+                            <label for="ro-morphology-code">Morphology Code (auto-retrieved)</label>
+                            <input type="text" id="ro-morphology-code" class="form-control" readonly
+                                   value="{{ selected_histology.histology_code.morphology_code|default:'' }}">
+                        </div>
+                        <div class="form-field">
+                            <label for="ro-behaviour-code">Behaviour Code (auto-retrieved)</label>
+                            <input type="text" id="ro-behaviour-code" class="form-control" readonly
+                                   value="{{ selected_histology.histology_code.behaviour_code|default:'' }}">
+                        </div>
+                        <div class="form-field">
+                            <label for="ro-behaviour-desc">Tumour Behaviour Description</label>
+                            <input type="text" id="ro-behaviour-desc" class="form-control" readonly
+                                   value="{{ selected_histology.histology_code.behaviour.description|default:'' }}">
+                        </div>
+                    </div>
+
+                    <details class="access-disclosure">
+                        <summary>Additional Pathology Report Details (Biopsy date, Report ref &amp; text)</summary>
+                        <div class="form-grid" style="margin-top: 10px;">
+                            <div class="form-field">
+                                <label for="id_biopsy_date">Date of Biopsy</label>
+                                {{ form.biopsy_date }}
+                            </div>
+                            <div class="form-field">
+                                <label for="id_histopathology_confirmation_date">Date of Histopathological Confirmation</label>
+                                {{ form.histopathology_confirmation_date }}
+                            </div>
+                            <div class="form-field">
+                                <label for="id_histopathology_report_ref">Histopathology Report Reference</label>
+                                {{ form.histopathology_report_ref }}
+                            </div>
+                            <div class="form-field full-width">
+                                <label for="id_histopathology_report_text">Original Histopathology Report Text</label>
+                                {{ form.histopathology_report_text }}
+                            </div>
+                            <div class="form-field full-width">
+                                <label for="id_pathology_remarks">Additional Pathology Remarks</label>
+                                {{ form.pathology_remarks }}
+                            </div>
+                        </div>
+                    </details>
+                </div>
+
+                <div id="histo-partial-fields" style="margin-top: 8px;">
+                    <div class="form-field">
+                        <label for="id_partial_pathology_findings">Partial / Inconclusive / Preliminary Pathology Findings (optional)</label>
+                        {{ form.partial_pathology_findings }}
+                    </div>
+                </div>
+
+                <!-- Haematolymphoid & CNS integrated/molecular fields -->
+                <div class="haem-cns-only" style="margin-top: 12px;">
+                    <div class="form-grid">
+                        <div class="form-field">
+                            <label for="id_integrated_diagnosis">Integrated Diagnosis (optional clinical / WHO summary)</label>
+                            {{ form.integrated_diagnosis }}
+                        </div>
+                        <div class="form-field haem-only">
+                            <label for="id_immunophenotypic_findings">Immunophenotypic Findings (optional)</label>
+                            {{ form.immunophenotypic_findings }}
+                        </div>
+                        <div class="form-field">
+                            <label for="id_molecular_findings">Molecular Findings (optional)</label>
+                            {{ form.molecular_findings }}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Section C: Clinical Information -->
+    <div class="access-panel">
+        <div class="access-panel-header">
+            <span>Clinical Information, Certainty &amp; Status</span>
+        </div>
+        <div class="access-panel-body">
+            <div class="form-grid">
+                <div class="form-field">
+                    <label for="id_date_of_diagnosis">Date of Diagnosis</label>
+                    {{ form.date_of_diagnosis }}
+                    {% if form.date_of_diagnosis.errors %}<div class="field-error">{{ form.date_of_diagnosis.errors|join:", " }}</div>{% endif %}
+                </div>
+                <div class="form-field">
+                    <label for="id_date_precision">Date Precision</label>
+                    {{ form.date_precision }}
+                </div>
+                <div class="form-field">
+                    <label for="id_diagnostic_certainty">Diagnostic Certainty *</label>
+                    {{ form.diagnostic_certainty }}
+                </div>
+                <div class="form-field">
+                    <label for="id_clinical_status">Clinical Status *</label>
+                    {{ form.clinical_status }}
+                </div>
+                <div class="form-field full-width">
+                    <label>Basis of Diagnosis (select all applicable)</label>
+                    <div style="display: flex; flex-wrap: wrap; gap: 14px; padding: 4px 0;">
+                        {% for cb in form.bases_of_diagnosis %}
+                            <label style="font-weight: 500; display: inline-flex; align-items: center; gap: 5px;">
+                                {{ cb.tag }} {{ cb.choice_label }}
+                            </label>
+                        {% endfor %}
+                    </div>
+                </div>
+                <div class="form-field">
+                    <label for="id_diagnosing_department">Diagnosing Department</label>
+                    {{ form.diagnosing_department }}
+                </div>
+                <div class="form-field">
+                    <label for="id_diagnosing_clinician">Diagnosing Clinician</label>
+                    {{ form.diagnosing_clinician }}
+                </div>
+                <div class="form-field full-width">
+                    <label for="id_clinical_remarks">Additional Clinical Remarks</label>
+                    {{ form.clinical_remarks }}
+                </div>
+                {% if is_edit %}
+                <div class="form-field full-width">
+                    <label for="id_modification_reason">Reason for Modification (recorded in audit history)</label>
+                    {{ form.modification_reason }}
+                </div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+
+    <!-- Section D: Human-readable Diagnosis Preview & Secondary Codes -->
+    <div class="access-panel">
+        <div class="access-panel-header">
+            <span>Diagnosis Preview &amp; Confirmation</span>
+        </div>
+        <div class="access-panel-body">
+            <div class="dx-preview-box">
+                <div class="form-field">
+                    <label for="id_generated_preview">Human-Readable Diagnosis Summary</label>
+                    {{ form.generated_preview }}
+                    <span class="help-hint">Automatically generated from your selections; review and refine if needed.</span>
+                </div>
+                <label style="display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-weight: 600;">
+                    {{ form.preview_confirmed }} I confirm the diagnosis summary above reflects the intended clinical diagnosis.
+                </label>
+            </div>
+
+            <div class="code-secondary-box">
+                <strong>Classification Codes (Secondary Reference):</strong>
+                ICD-11: <code id="sec-icd11-code">{{ selected_icd11.code|default:'—' }}</code>
+                (<span id="sec-icd11-version">{{ selected_icd11.source_version|default:'—' }}</span>)
+                <span class="oncology-only">
+                    &bull; Morphology/Behaviour: <code id="sec-histology-code">{{ selected_histology.histology_code.combined_code|default:'—' }}</code>
+                </span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Action Buttons -->
+    <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;">
+        <button type="submit" name="save_diagnosis" class="btn-access btn-primary-action">💾 Save diagnosis</button>
+        <button type="submit" name="save_add_another" class="btn-access btn-approve">➕ Save and add another diagnosis</button>
+        <button type="submit" name="save_return_patient" class="btn-access">👤 Save and return to patient</button>
+        <a href="{% url 'patient_detail' patient.mr_no %}?tab=diagnoses" class="btn-access">Cancel</a>
+    </div>
+</form>
+
+<!-- Optional ICD-11 Hierarchical Browser Modal -->
+<div id="icd11-tree-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:100; padding:30px;">
+    <div class="access-panel" style="max-width: 900px; margin: 0 auto; max-height: 85vh; display: flex; flex-direction: column;">
+        <div class="access-panel-header">
+            <span>🌳 Hierarchical ICD-11 MMS Browser (Select a Valid Category)</span>
+            <button type="button" id="close-icd11-tree-btn" class="btn-access btn-sm">✕ Close</button>
+        </div>
+        <div class="access-panel-body" style="overflow-y: auto; flex: 1;">
+            <p class="help-hint" style="margin-top:0;">Expand chapters and blocks to browse specific ICD-11 disease categories. Chapters, blocks, and Chapter X extension codes cannot be selected as standalone diagnoses.</p>
+            <div id="icd11-tree-container">Loading chapters...</div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'js/diagnosis_form.js' %}"></script>
+{% endblock %}

@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+
+{% block title %}Terminology Import History{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>📜 Terminology Import History</span>
+        <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Back to Terminology Admin</a>
+    </div>
+    <div class="access-panel-body">
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Imported At</th>
+                    <th>Type</th>
+                    <th>File</th>
+                    <th>Version</th>
+                    <th>Mode</th>
+                    <th>By</th>
+                    <th>Source</th>
+                    <th>New / Updated / Skipped</th>
+                    <th>Warnings / Errors</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for h in imports %}
+                <tr>
+                    <td>{{ h.imported_at|date:'d-M-Y H:i' }}</td>
+                    <td>{{ h.get_terminology_type_display }}</td>
+                    <td>{{ h.source_filename }}</td>
+                    <td>{{ h.source_version }}</td>
+                    <td>{% if h.is_dry_run %}Dry Run{% else %}Live{% endif %}</td>
+                    <td>{{ h.imported_by_name }}</td>
+                    <td>{{ h.source_record_count }}</td>
+                    <td>{{ h.imported_count }} / {{ h.updated_count }} / {{ h.skipped_count }}</td>
+                    <td>{{ h.warning_count }} / {{ h.error_count }}</td>
+                    <td>{{ h.get_status_display }}</td>
+                    <td><a href="{% url 'terminology_import_detail' h.id %}" class="btn-access btn-sm">Report</a></td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="11">No imports recorded.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

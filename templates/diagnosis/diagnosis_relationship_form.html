@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+
+{% block title %}Link Related Diagnosis — {{ patient.pt_name }}{% endblock %}
+
+{% block content %}
+<div class="access-panel" style="max-width: 680px; margin: 0 auto;">
+    <div class="access-panel-header"><span>🔗 Link Diagnosis Relationship</span></div>
+    <div class="access-panel-body">
+        <p><strong>Current diagnosis:</strong> {{ dx.short_display }}</p>
+        {% if form.non_field_errors %}
+            <div class="msg-alert msg-error">{{ form.non_field_errors }}</div>
+        {% endif %}
+        <form method="post">
+            {% csrf_token %}
+            <div class="form-field" style="margin-bottom: 10px;">
+                <label for="id_relationship_type">Relationship Type *</label>
+                {{ form.relationship_type }}
+            </div>
+            <div class="form-field" style="margin-bottom: 10px;">
+                <label for="id_target_diagnosis">Related Diagnosis (same patient) *</label>
+                {{ form.target_diagnosis }}
+                {% if form.target_diagnosis.errors %}<div class="field-error">{{ form.target_diagnosis.errors|join:", " }}</div>{% endif %}
+            </div>
+            <div class="form-field" style="margin-bottom: 14px;">
+                <label for="id_notes">Notes</label>
+                {{ form.notes }}
+            </div>
+            <div style="display: flex; gap: 8px;">
+                <button type="submit" class="btn-access btn-primary-action">Save Relationship</button>
+                <a href="{% url 'diagnosis_detail' dx.diagnosis_id %}" class="btn-access">Cancel</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

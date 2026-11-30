@@ -1,0 +1,107 @@
+{% extends 'base.html' %}
+
+{% block title %}Research &amp; Registry Export — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>📊 Structured Diagnosis &amp; Cancer Registry Export</span>
+        <div style="display: flex; gap: 6px;">
+            <a href="?category={{ filters.category }}&icd_code={{ filters.icd_code }}&site_id={{ filters.site_id }}&status_id={{ filters.status_id }}&certainty_id={{ filters.certainty_id }}{% if filters.primary_only %}&primary_only=1{% endif %}&format=csv" class="btn-access btn-approve btn-sm">⬇ Export CSV</a>
+            <a href="?category={{ filters.category }}&icd_code={{ filters.icd_code }}&site_id={{ filters.site_id }}&status_id={{ filters.status_id }}&certainty_id={{ filters.certainty_id }}{% if filters.primary_only %}&primary_only=1{% endif %}&format=json" class="btn-access btn-sm">⬇ Export JSON</a>
+        </div>
+    </div>
+    <div class="access-panel-body">
+        <form method="get" class="form-grid" style="margin-bottom: 14px;">
+            <div class="form-field">
+                <label>Category</label>
+                <select name="category" class="form-control">
+                    <option value="">All categories</option>
+                    {% for k, label in categories %}
+                        <option value="{{ k }}" {% if filters.category == k %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field">
+                <label>ICD-11 Code Prefix</label>
+                <input type="text" name="icd_code" value="{{ filters.icd_code }}" class="form-control" placeholder="e.g. 2C61">
+            </div>
+            <div class="form-field">
+                <label>Primary Anatomical Site</label>
+                <select name="site_id" class="form-control">
+                    <option value="">All sites</option>
+                    {% for s in sites %}
+                        <option value="{{ s.id }}" {% if filters.site_id == s.id|stringformat:'s' %}selected{% endif %}>{{ s.site_name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field">
+                <label>Clinical Status</label>
+                <select name="status_id" class="form-control">
+                    <option value="">All statuses</option>
+                    {% for st in statuses %}
+                        <option value="{{ st.id }}" {% if filters.status_id == st.id|stringformat:'s' %}selected{% endif %}>{{ st.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field">
+                <label>Diagnostic Certainty</label>
+                <select name="certainty_id" class="form-control">
+                    <option value="">All certainties</option>
+                    {% for c in certainties %}
+                        <option value="{{ c.id }}" {% if filters.certainty_id == c.id|stringformat:'s' %}selected{% endif %}>{{ c.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field" style="justify-content: flex-end;">
+                <label style="display:inline-flex; align-items:center; gap:6px;">
+                    <input type="checkbox" name="primary_only" value="1" {% if filters.primary_only %}checked{% endif %}>
+                    Independent Primary Malignancies Only (exclude metastases/benign)
+                </label>
+                <div style="margin-top:6px;">
+                    <button type="submit" class="btn-access btn-primary-action btn-sm">Apply Filters</button>
+                    <a href="{% url 'diagnosis_research_export' %}" class="btn-access btn-sm">Reset</a>
+                </div>
+            </div>
+        </form>
+
+        <div class="help-hint" style="margin-bottom: 8px;">Showing {{ rows|length }} of {{ total_count }} matching diagnosis records.</div>
+        <div style="overflow-x: auto;">
+            <table class="access-table">
+                <thead>
+                    <tr>
+                        <th>MR No.</th>
+                        <th>Diagnosis UID</th>
+                        <th>Category</th>
+                        <th>ICD-11</th>
+                        <th>Site / Subsite / Laterality</th>
+                        <th>Histology (Morph/Beh)</th>
+                        <th>Grade</th>
+                        <th>Date</th>
+                        <th>Certainty / Status</th>
+                        <th>Primary Malig?</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for r in rows %}
+                    <tr>
+                        <td><strong>{{ r.patient_identifier }}</strong></td>
+                        <td><code>{{ r.diagnosis_identifier|truncatechars:12 }}</code></td>
+                        <td>{{ r.diagnosis_category }}</td>
+                        <td><code>{{ r.icd11_code }}</code> {{ r.icd11_diagnosis_title }}</td>
+                        <td>{{ r.primary_anatomical_site }} {% if r.anatomical_subsite %}({{ r.anatomical_subsite }}){% endif %} {{ r.laterality }}</td>
+                        <td>{{ r.selected_histology_term }} {% if r.morphology_code %}[{{ r.morphology_code }}/{{ r.behaviour_code }}]{% endif %}</td>
+                        <td>{{ r.histological_grade }}</td>
+                        <td>{{ r.date_of_diagnosis }}</td>
+                        <td>{{ r.diagnostic_certainty }} / {{ r.clinical_status }}</td>
+                        <td>{% if r.is_independent_primary_malignancy %}Yes{% else %}No{% endif %}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="10">No diagnosis records match the selected filters.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,80 @@
+{% extends 'base.html' %}
+
+{% block title %}Reference Lookup Tables{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>📋 Clinical Reference Tables</span>
+        <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Terminology Admin</a>
+    </div>
+    <div class="access-panel-body">
+        <h4>Tumour Behaviour (Standard ICD-O Read-Only)</h4>
+        <table class="access-table" style="margin-bottom: 14px;">
+            <thead><tr><th>Code</th><th>Description</th><th>Active</th></tr></thead>
+            <tbody>
+                {% for b in behaviours %}<tr><td><code>/{{ b.code }}</code></td><td>{{ b.description }}</td><td>{{ b.is_active }}</td></tr>{% endfor %}
+            </tbody>
+        </table>
+
+        <div class="form-grid">
+            <div>
+                <h4>Diagnostic Certainty</h4>
+                <table class="access-table">
+                    <thead><tr><th>Name</th><th>Active</th><th>Toggle</th></tr></thead>
+                    <tbody>
+                        {% for item in certainties %}
+                        <tr>
+                            <td>{{ item.name }}</td><td>{{ item.is_active }}</td>
+                            <td><form method="post">{% csrf_token %}<input type="hidden" name="table" value="certainty"><input type="hidden" name="obj_id" value="{{ item.id }}"><button class="btn-access btn-sm">Toggle</button></form></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div>
+                <h4>Clinical Status</h4>
+                <table class="access-table">
+                    <thead><tr><th>Name</th><th>Active</th><th>Toggle</th></tr></thead>
+                    <tbody>
+                        {% for item in statuses %}
+                        <tr>
+                            <td>{{ item.badge_symbol }} {{ item.name }}</td><td>{{ item.is_active }}</td>
+                            <td><form method="post">{% csrf_token %}<input type="hidden" name="table" value="status"><input type="hidden" name="obj_id" value="{{ item.id }}"><button class="btn-access btn-sm">Toggle</button></form></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div>
+                <h4>Basis of Diagnosis</h4>
+                <table class="access-table">
+                    <thead><tr><th>Name</th><th>Active</th><th>Toggle</th></tr></thead>
+                    <tbody>
+                        {% for item in bases %}
+                        <tr>
+                            <td>{{ item.name }}</td><td>{{ item.is_active }}</td>
+                            <td><form method="post">{% csrf_token %}<input type="hidden" name="table" value="basis"><input type="hidden" name="obj_id" value="{{ item.id }}"><button class="btn-access btn-sm">Toggle</button></form></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            <div>
+                <h4>Histological Grades</h4>
+                <table class="access-table">
+                    <thead><tr><th>Name</th><th>System</th><th>Active</th><th>Toggle</th></tr></thead>
+                    <tbody>
+                        {% for item in grades %}
+                        <tr>
+                            <td>{{ item.name }}</td><td>{{ item.grading_system }}</td><td>{{ item.is_active }}</td>
+                            <td><form method="post">{% csrf_token %}<input type="hidden" name="table" value="grade"><input type="hidden" name="obj_id" value="{{ item.id }}"><button class="btn-access btn-sm">Toggle</button></form></td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
