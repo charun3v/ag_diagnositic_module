@@ -77,10 +77,20 @@
         function fetchPage(q, offset, append) {
             currentQuery = q;
             currentOffset = offset;
-            const url = `${config.endpoint}?q=${encodeURIComponent(q)}&limit=25&offset=${offset}`;
+            const params = new URLSearchParams({ q: q || '', limit: '25', offset: String(offset) });
+            if (config.getExtraParams) {
+                const extra = config.getExtraParams() || {};
+                Object.entries(extra).forEach(([k, v]) => {
+                    if (v !== undefined && v !== null && String(v) !== '') {
+                        params.set(k, String(v));
+                    }
+                });
+            }
+            const url = `${config.endpoint}?${params.toString()}`;
             fetch(url, { credentials: 'same-origin' })
                 .then((r) => r.json())
                 .then((data) => {
+                    if (config.onResponse) config.onResponse(data);
                     renderResults(data.results || [], Boolean(data.has_more), append);
                 })
                 .catch(() => {
@@ -252,21 +262,206 @@
             },
         });
 
-        // 2. Histopathology Autocomplete
+        // 2. Histopathology Autocomplete (Cancer PathCHART Site-Specific vs All Mode)
+        const diagDateEl = document.getElementById('id_date_of_diagnosis');
+        const histModeHint = document.getElementById('pathchart-hist-mode-hint');
+        const siteRecBox = document.getElementById('pathchart-site-recommendations');
+        const siteRecBody = document.getElementById('pathchart-site-rec-body');
+        const pcPanel = document.getElementById('pathchart-validation-panel');
+        const pcBadge = document.getElementById('pathchart-val-badge');
+        const pcMessage = document.getElementById('pathchart-val-message');
+        const pcMeta = document.getElementById('pathchart-val-meta');
+        const pcTimeline = document.getElementById('pathchart-val-timeline');
+        const pcOverrideBox = document.getElementById('pathchart-override-box');
+        const pcOverrideConfirmed = document.getElementById('id_pathchart_override_confirmed');
+
+        function getSelectedHistMode() {
+            const checked = document.querySelector('input[name="pathchart_hist_mode"]:checked');
+            return checked ? checked.value : 'site_specific';
+        }
+
+        function getCurrentTopoCode() {
+            return roTopoCode ? roTopoCode.value.trim() : '';
+        }
+
+        function getCurrentDiagYear() {
+            const raw = diagDateEl ? diagDateEl.value.trim() : '';
+            if (raw && raw.length >= 4 && /^\d{4}/.test(raw)) return raw.slice(0, 4);
+            return '';
+        }
+
+        function refreshPathchartValidation() {
+            if (!pcPanel) return;
+            const cat = categoryEl ? categoryEl.value : 'solid_tumour';
+            if (cat === 'other_medical') {
+                pcPanel.style.display = 'none';
+                return;
+            }
+            const topo = getCurrentTopoCode();
+            const morph = morphReadonly ? morphReadonly.value.trim() : '';
+            const beh = behReadonly ? behReadonly.value.trim() : '';
+            const yr = getCurrentDiagYear();
+            if (!topo || !morph || !beh) {
+                pcPanel.style.display = 'none';
+                return;
+            }
+            const params = new URLSearchParams({
+                topography_code: topo,
+                morphology_code: morph,
+                behaviour_code: beh,
+                diagnosis_year: yr,
+                diagnosis_category: cat,
+            });
+            fetch(`/terminology/api/pathchart/validate/?${params.toString()}`, { credentials: 'same-origin' })
+                .then((r) => r.json())
+                .then((data) => {
+                    pcPanel.style.display = '';
+                    const tone = (data.badge && data.badge.tone) ? data.badge.tone : 'secondary';
+                    const shortLabel = (data.badge && data.badge.short) ? data.badge.short : data.interpreted_status;
+                    if (pcBadge) {
+                        pcBadge.className = `badge-pill badge-${tone}`;
+                        pcBadge.textContent = shortLabel;
+                    }
+                    if (pcMessage) pcMessage.textContent = data.message || '';
+                    if (pcMeta) {
+                        const relVer = data.release_version ? `Release: ${data.release_version}` : 'No Release Matched';
+                        const rawInfo = data.raw_status_code ? ` | Raw Code: ${data.raw_status_code}` : '';
+                        const fkInfo = data.full_key ? ` | FullKey: ${data.full_key}` : '';
+                        pcMeta.textContent = `${relVer}${rawInfo}${fkInfo}`;
+                    }
+                    if (pcTimeline) {
+                        pcTimeline.innerHTML = '';
+                        (data.timeline || []).forEach((t) => {
+                            const span = document.createElement('span');
+                            const tTone = (t.badge && t.badge.tone) ? t.badge.tone : 'secondary';
+                            span.className = `badge-pill badge-${tTone}`;
+                            span.textContent = `${t.applicable_year}: ${t.badge ? t.badge.short : t.interpreted_status} (${t.raw_status_code})`;
+                            pcTimeline.appendChild(span);
+                        });
+                    }
+                    if (pcOverrideBox) {
+                        const needsOv = Boolean(data.requires_override);
+                        pcOverrideBox.style.display = needsOv ? '' : 'none';
+                        if (!needsOv && pcOverrideConfirmed) {
+                            pcOverrideConfirmed.checked = false;
+                        }
+                    }
+                })
+                .catch(() => {});
+        }
+
+        function refreshHistologySiteRecommendations(morph, beh) {
+            if (!siteRecBox || !siteRecBody) return;
+            if (!morph || !beh) {
+                siteRecBox.style.display = 'none';
+                return;
+            }
+            const params = new URLSearchParams({
+                morphology_code: morph,
+                behaviour_code: beh,
+                diagnosis_year: getCurrentDiagYear(),
+                limit: '15',
+            });
+            fetch(`/terminology/api/pathchart/sites/?${params.toString()}`, { credentials: 'same-origin' })
+                .then((r) => r.json())
+                .then((data) => {
+                    const validSites = data.valid_sites || [];
+                    const unlikelySites = data.unlikely_sites || [];
+                    if (!validSites.length && !unlikelySites.length) {
+                        siteRecBox.style.display = '';
+                        siteRecBody.innerHTML = `<div class="help-hint">${escapeHtml(data.message || 'No site recommendations for current release/year.')}</div>`;
+                        return;
+                    }
+                    siteRecBox.style.display = '';
+                    const wrap = document.createElement('div');
+                    const info = document.createElement('div');
+                    info.className = 'help-hint';
+                    info.style.marginBottom = '6px';
+                    info.textContent = `${data.message || ''} (Valid: ${data.summary?.valid || 0}, Unlikely: ${data.summary?.unlikely || 0}, Impossible: ${data.summary?.impossible || 0})`;
+                    wrap.appendChild(info);
+
+                    const btnRow = document.createElement('div');
+                    btnRow.style.display = 'flex';
+                    btnRow.style.flexWrap = 'wrap';
+                    btnRow.style.gap = '6px';
+
+                    validSites.slice(0, 10).forEach((s) => {
+                        const btn = document.createElement('button');
+                        btn.type = 'button';
+                        btn.className = 'btn-access btn-sm';
+                        btn.textContent = `${s.topography_code} — ${s.preferred_term}`;
+                        btn.title = 'Click to select this recommended ICD-O topography (clinician decision)';
+                        btn.addEventListener('click', () => {
+                            if (topoAc && s.topography_id) {
+                                topoAc.selectItem({
+                                    id: s.topography_id,
+                                    code: s.topography_code,
+                                    clean_display_term: s.preferred_term,
+                                    release_version: data.release_version || '',
+                                });
+                            }
+                        });
+                        btnRow.appendChild(btn);
+                    });
+                    wrap.appendChild(btnRow);
+                    siteRecBody.innerHTML = '';
+                    siteRecBody.appendChild(wrap);
+                })
+                .catch(() => {});
+        }
+
+        function updateHistModeHint() {
+            if (!histModeHint) return;
+            const topo = getCurrentTopoCode();
+            const yr = getCurrentDiagYear();
+            const mode = getSelectedHistMode();
+            if (topo && yr) {
+                histModeHint.textContent = mode === 'site_specific'
+                    ? `Mode: site_specific | Topography: ${topo} | Diagnosis Year: ${yr} (Cancer PathCHART site-specific filtering active).`
+                    : `Mode: all | Topography: ${topo} | Diagnosis Year: ${yr} (showing all histologies with live Cancer PathCHART compatibility status).`;
+            } else if (topo) {
+                histModeHint.textContent = `Topography: ${topo} selected; enter diagnosis year (2024–2027) for year-specific Cancer PathCHART filtering.`;
+            } else {
+                histModeHint.textContent = 'Select an assignable ICD-O topography & diagnosis year to enable Cancer PathCHART site-specific histology filtering.';
+            }
+        }
+
+        document.querySelectorAll('input[name="pathchart_hist_mode"]').forEach((el) => {
+            el.addEventListener('change', updateHistModeHint);
+        });
+
         initAutocomplete({
             inputId: 'histology-search-input',
             resultsId: 'histology-search-results',
             hiddenId: 'id_histology_term_id',
             chipId: 'histology-selected-chip',
-            endpoint: '/terminology/api/histology/search/',
+            endpoint: '/terminology/api/pathchart/histologies/',
+            getExtraParams: () => ({
+                topography_code: getCurrentTopoCode(),
+                diagnosis_year: getCurrentDiagYear(),
+                mode: getSelectedHistMode(),
+                include_unlikely: '1',
+            }),
+            onResponse: (data) => {
+                if (histModeHint) {
+                    if (data.fallback_note) {
+                        histModeHint.textContent = data.fallback_note;
+                    } else if (data.release_version && data.topography_code) {
+                        histModeHint.textContent = `Mode: ${data.mode_effective} | Topography: ${data.topography_code} | Release: ${data.release_version}`;
+                    }
+                }
+            },
             renderItem: (item) => {
                 const pref = item.is_preferred ? '<span class="dx-badge status-active">Preferred</span>' : '<span class="dx-badge">Synonym</span>';
-                const al = item.matched_alias ? ` <span class="dx-badge">Alias: ${escapeHtml(item.matched_alias)}</span>` : '';
-                return `<div class="ac-title">${escapeHtml(item.histology_term)} — <strong>${escapeHtml(item.combined_code)}</strong> ${pref}${al}</div>
+                const badgeTone = (item.pathchart_badge && item.pathchart_badge.tone) ? item.pathchart_badge.tone : 'secondary';
+                const badgeText = (item.pathchart_badge && item.pathchart_badge.short) ? item.pathchart_badge.short : '';
+                const pcTag = badgeText ? ` <span class="badge-pill badge-${escapeHtml(badgeTone)}">${escapeHtml(badgeText)}</span>` : '';
+                return `<div class="ac-title">${escapeHtml(item.term || item.histology_term)} — <strong>${escapeHtml(item.combined_code)}</strong> ${pref}${pcTag}</div>
                         <div class="ac-meta">Behaviour /${escapeHtml(item.behaviour_code)}: ${escapeHtml(item.behaviour_description)}</div>`;
             },
             renderChip: (item) => {
-                return `<div><strong>${escapeHtml(item.histology_term)}</strong> — ${escapeHtml(item.combined_code)} (${escapeHtml(item.behaviour_description)})</div>
+                const lbl = item.term || item.histology_term || item.preferred_term;
+                return `<div><strong>${escapeHtml(lbl)}</strong> — ${escapeHtml(item.combined_code)} (${escapeHtml(item.behaviour_description)})</div>
                         <button type="button" class="btn-access btn-sm" data-clear-ac>Clear</button>`;
             },
             onSelect: (item) => {
@@ -275,13 +470,17 @@
                 if (behDescReadonly) behDescReadonly.value = item.behaviour_description || '';
                 if (secHistCode) secHistCode.textContent = item.combined_code || '—';
                 refreshPreview();
+                refreshPathchartValidation();
+                refreshHistologySiteRecommendations(item.morphology_code, item.behaviour_code);
             },
             onClear: () => {
                 if (morphReadonly) morphReadonly.value = '';
                 if (behReadonly) behReadonly.value = '';
                 if (behDescReadonly) behDescReadonly.value = '';
                 if (secHistCode) secHistCode.textContent = '—';
+                if (siteRecBox) siteRecBox.style.display = 'none';
                 refreshPreview();
+                refreshPathchartValidation();
             },
         });
 
@@ -312,6 +511,8 @@
                     overrideBox.style.display = needsOverride ? '' : 'none';
                 }
                 refreshPreview();
+                updateHistModeHint();
+                refreshPathchartValidation();
             },
             onClear: () => {
                 topoManualOverride = false;
@@ -320,6 +521,8 @@
                 if (secTopoCode) secTopoCode.textContent = '—';
                 if (overrideBox) overrideBox.style.display = 'none';
                 refreshPreview();
+                updateHistModeHint();
+                refreshPathchartValidation();
             },
         });
 
@@ -433,6 +636,19 @@
         }
         if (lateralityEl) lateralityEl.addEventListener('change', refreshPreview);
         if (integratedEl) integratedEl.addEventListener('input', refreshPreview);
+        if (diagDateEl) diagDateEl.addEventListener('change', () => {
+            updateHistModeHint();
+            refreshPathchartValidation();
+            if (morphReadonly && morphReadonly.value && behReadonly && behReadonly.value) {
+                refreshHistologySiteRecommendations(morphReadonly.value.trim(), behReadonly.value.trim());
+            }
+        });
+        // Run initial PathCHART validation on edit forms or pre-bound errors
+        updateHistModeHint();
+        refreshPathchartValidation();
+        if (morphReadonly && morphReadonly.value && behReadonly && behReadonly.value) {
+            refreshHistologySiteRecommendations(morphReadonly.value.trim(), behReadonly.value.trim());
+        }
 
         // 4. Conditional visibility by Category + Histopathology Availability
         function updateConditionalSections() {

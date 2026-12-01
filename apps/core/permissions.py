@@ -60,6 +60,28 @@ def can_export_identifiable(user):
     return can_export_research(user) and can_view_patients(user)
 
 
+def can_override_pathchart(user):
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    role = get_user_role(user)
+    if role:
+        return bool(role.cap_override_pathchart)
+    return user.has_perm('diagnosis.override_pathchart_validation')
+
+
+def can_review_coding_discrepancies(user):
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    role = get_user_role(user)
+    if role:
+        return bool(role.cap_review_coding_discrepancies or role.cap_manage_terminology)
+    return user.has_perm('diagnosis.review_coding_discrepancies') or user.is_staff
+
+
 def capability_required(check_fn):
     """Decorator enforcing login + server-side capability check."""
     def decorator(view_func):

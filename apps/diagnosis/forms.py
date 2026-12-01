@@ -14,6 +14,8 @@ from terminology.models import (
     ICDOTopography,
 )
 from terminology.services.mapping_service import get_approved_topography_candidates
+from terminology.services.pathchart_validator import validate_site_morphology_behaviour
+from core.permissions import can_override_pathchart
 from diagnosis.models import (
     DiagnosisRelationship,
     OncologyDiagnosisDetails,
@@ -111,8 +113,22 @@ class DiagnosisEntryForm(forms.Form):
     preview_confirmed = forms.BooleanField(required=False)
     modification_reason = forms.CharField(max_length=255, required=False)
 
+    pathchart_override_confirmed = forms.BooleanField(required=False)
+    pathchart_override_reason = forms.ChoiceField(
+        choices=OncologyDiagnosisDetails.PATHCHART_OVERRIDE_REASON_CHOICES,
+        required=False,
+    )
+    pathchart_override_justification = forms.CharField(
+        required=False,
+        widget=forms.Textarea(attrs={
+            'rows': 2,
+            'placeholder': 'Document clinical/pathology/MDT evidence justifying this Rare/Unlikely or Impossible site-morphology combination...',
+        }),
+    )
+
     def __init__(self, *args, **kwargs):
         self.instance = kwargs.pop('instance', None)
+        self.user = kwargs.pop('user', None)
         super().__init__(*args, **kwargs)
         for name, field in self.fields.items():
             if isinstance(field.widget, (forms.Select, forms.TextInput, forms.DateInput, forms.Textarea)):
@@ -227,6 +243,71 @@ class DiagnosisEntryForm(forms.Form):
                 avail_obj = HistopathologyAvailability.objects.filter(code='available').first()
                 if avail_obj:
                     cleaned['histopathology_availability'] = avail_obj
+
+            # Phase 3 Cancer PathCHART Site-Morphology-Behaviour validation & override check
+            pc_topo = icdo_topo
+            if pc_topo is None and (primary_site or subsite):
+                cands = get_approved_topography_candidates(
+                    primary_site.id if primary_site else None,
+                    subsite.id if subsite else None,
+                )
+                if len(cands) == 1:
+                    pc_topo = cands[0]
+
+            # Check whether underlying coded diagnosis fields actually changed on an existing edit
+            skip_live_pc_check = False
+            if self.instance and getattr(self.instance, 'oncology_details', None):
+                ex_det = self.instance.oncology_details
+                if ex_det.pathchart_validated_at is not None:
+                    ex_topo_id = ex_det.icdo_topography_id
+                    ex_hist_id = ex_det.histology_term_id
+                    ex_year = ex_det.pathchart_diagnosis_year
+                    new_topo_id = pc_topo.id if pc_topo else None
+                    new_hist_id = histo_term.id if histo_term else None
+                    new_year = diag_date.year if diag_date else None
+                    if ex_topo_id == new_topo_id and ex_hist_id == new_hist_id and ex_year == new_year:
+                        skip_live_pc_check = True
+
+            if not skip_live_pc_check and pc_topo and histo_term and getattr(histo_term, 'histology_code_id', None):
+                pc_res = validate_site_morphology_behaviour(
+                    topography=pc_topo,
+                    histology_code=histo_term.histology_code,
+                    date_of_diagnosis=diag_date,
+                    diagnosis_category=category,
+                    include_timeline=False,
+                )
+                cleaned['_pathchart_eval'] = pc_res
+                pc_status = pc_res['interpreted_status']
+                if pc_status in ('unlikely', 'impossible'):
+                    ov_confirmed = bool(cleaned.get('pathchart_override_confirmed'))
+                    ov_reason = (cleaned.get('pathchart_override_reason') or '').strip()
+                    ov_just = (cleaned.get('pathchart_override_justification') or '').strip()
+
+                    if self.user and not can_override_pathchart(self.user):
+                        self.add_error(
+                            None,
+                            f"Cancer PathCHART flagged {pc_res['full_key']} as {pc_status.upper()} "
+                            f"in {pc_res['release_version']}. Your role lacks override permission; "
+                            "correct the primary site/histology or escalate to an authorized clinician/terminology reviewer.",
+                        )
+                    else:
+                        if not ov_confirmed:
+                            self.add_error(
+                                'pathchart_override_confirmed',
+                                f"Cancer PathCHART flagged {pc_topo.code} + {histo_term.histology_code.combined_code} as "
+                                f"{pc_status.upper()} ({pc_res['release_version']}). Correct coding or explicitly confirm override.",
+                            )
+                        if not ov_reason:
+                            self.add_error(
+                                'pathchart_override_reason',
+                                'Select a structured clinical override reason.',
+                            )
+                        min_len = 10 if pc_status == 'impossible' else 5
+                        if len(ov_just) < min_len:
+                            self.add_error(
+                                'pathchart_override_justification',
+                                f"Document clinical/pathology justification (at least {min_len} characters) to override this {pc_status} combination.",
+                            )
         else:
             # Other medical condition: validate basis without oncology histopathology
             for msg in validate_basis_vs_histopathology(bases, None, None):
@@ -305,3 +386,25 @@ class RetrospectiveCodingForm(forms.Form):
             raise ValidationError('Retrospective coding must target an active code in a validated active terminology release.')
         self.cleaned_data['icdo_topography'] = topo
         return topo_id
+
+
+class PathchartCodingReviewForm(forms.Form):
+    """Registrar & clinical coding discrepancy review resolution form."""
+    REVIEW_CHOICES = [
+        ('verified_override', 'Reviewed — Clinical Override Upheld'),
+        ('corrected', 'Reviewed — Coding Corrected'),
+        ('escalated_registry', 'Escalated to Central Cancer Registry'),
+        ('pending_review', 'Keep Pending Review'),
+    ]
+    review_status = forms.ChoiceField(
+        choices=REVIEW_CHOICES,
+        widget=forms.Select(attrs={'class': 'form-control'}),
+    )
+    review_notes = forms.CharField(
+        required=True,
+        widget=forms.Textarea(attrs={
+            'rows': 3,
+            'class': 'form-control',
+            'placeholder': 'Document registry/pathology review findings or rationale for upholding/escalating discrepancy...',
+        }),
+    )

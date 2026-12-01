@@ -12,6 +12,8 @@
             <a href="{% url 'topography_browser' %}" class="btn-access btn-sm">📍 ICD-O Topography</a>
             <a href="{% url 'terminology_releases_manage' %}" class="btn-access btn-sm">🗂️ Releases</a>
             <a href="{% url 'terminology_topography_mappings' %}" class="btn-access btn-sm">🔀 Local-to-ICD-O Mappings</a>
+            <a href="{% url 'terminology_pathchart_explorer' %}" class="btn-access btn-sm">🧬 Cancer PathCHART Explorer</a>
+            <a href="{% url 'terminology_missing_histologies' %}" class="btn-access btn-sm">🔬 Missing Histologies Queue</a>
             <a href="{% url 'terminology_synonyms_manage' %}" class="btn-access btn-sm">🏷️ Synonyms &amp; Aliases</a>
             <a href="{% url 'terminology_sites_manage' %}" class="btn-access btn-sm">📍 Local Sites &amp; Subsites</a>
             <a href="{% url 'terminology_lookups_manage' %}" class="btn-access btn-sm">📋 Reference Tables</a>
@@ -70,6 +72,23 @@
                     </div>
                 </div>
             </div>
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>Cancer PathCHART SMVL (Phase 3)</span></div>
+                <div class="access-panel-body">
+                    <div>Distinct Site–Histology–Behaviour Tuples: <strong>{{ pathchart_comb_count }}</strong></div>
+                    <div>Release-Year Validity Records: <strong>{{ pathchart_validity_count }}</strong></div>
+                    <ul style="margin:6px 0 0 18px; padding:0;">
+                        {% for rel in pathchart_releases %}
+                            <li>{{ rel.release_version }} ({{ rel.applicable_year|default:"N/A" }}) — {% if rel.is_active %}Active{% else %}Inactive{% endif %}</li>
+                        {% empty %}
+                            <li>No Cancer PathCHART release imported yet.</li>
+                        {% endfor %}
+                    </ul>
+                    <div style="margin-top:8px;">
+                        <a href="{% url 'terminology_pathchart_explorer' %}" class="btn-access btn-sm">Open PathCHART Explorer</a>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 </div>
@@ -86,6 +105,7 @@
                         <option value="icd11">ICD-11 MMS SimpleTabulation (.xlsx)</option>
                         <option value="histology">Histopathology ICD-O-3 (.xlsx)</option>
                         <option value="icdo_topography">ICD-O Topography (.xlsx or .csv)</option>
+                        <option value="cancer_pathchart">Cancer PathCHART SMVL (.xlsx or .csv)</option>
                     </select>
                 </div>
                 <div class="form-field">

@@ -131,6 +131,8 @@ class PatientDiagnosis(models.Model):
         ordering = ['-date_of_diagnosis', '-created_at']
         permissions = [
             ('export_diagnosis_data', 'Can export structured clinical & research diagnosis data'),
+            ('override_pathchart_validation', 'Can document clinical override for Cancer PathCHART warnings'),
+            ('review_coding_discrepancies', 'Can review and resolve Cancer PathCHART coding discrepancies'),
         ]
         indexes = [
             models.Index(fields=['patient', 'is_active', '-date_of_diagnosis'], name='idx_dx_patient_active'),
@@ -316,6 +318,106 @@ class OncologyDiagnosisDetails(models.Model):
     histopathology_report_text = models.TextField(blank=True, default='')
     partial_pathology_findings = models.TextField(blank=True, default='')
     pathology_remarks = models.TextField(blank=True, default='')
+
+    # Phase 3 Cancer PathCHART Site-Morphology-Behaviour validation & governance
+    PATHCHART_STATUS_CHOICES = [
+        ('valid', 'Valid'),
+        ('unlikely', 'Unlikely / Rare (Requires Review)'),
+        ('impossible', 'Impossible Combination'),
+        ('not_yet_reviewed', 'Not Yet Reviewed by Cancer PathCHART'),
+        ('missing_combination', 'Not Present in Cancer PathCHART'),
+        ('release_unavailable', 'No PathCHART Release for Diagnosis Year'),
+        ('insufficient_data', 'Insufficient Topography / Histology / Year Data'),
+        ('not_applicable', 'Not Applicable (Non-Tumour)'),
+        ('not_evaluated', 'Not Evaluated'),
+    ]
+    PATHCHART_OVERRIDE_REASON_CHOICES = [
+        ('', '— Select Override Reason —'),
+        ('pathology_confirmed', 'Confirmed by Histopathology / IHC / Molecular Testing'),
+        ('mdt_consensus', 'Confirmed by Multidisciplinary Tumour Board (MDT)'),
+        ('rare_entity', 'Documented Rare / Emerging Clinicopathological Entity'),
+        ('provisional_working_dx', 'Provisional Working Diagnosis Awaiting Final Pathology'),
+        ('unreviewed_site_fallback', 'Site Not Yet Reviewed by Cancer PathCHART for Target Year'),
+        ('coding_review_pending', 'Pending Joint Clinician & Cancer Registrar Coding Review'),
+        ('other', 'Other Documented Clinical Justification'),
+    ]
+    PATHCHART_REVIEW_CHOICES = [
+        ('not_required', 'Review Not Required'),
+        ('pending_review', 'Pending Coding Review'),
+        ('verified_override', 'Reviewed — Clinical Override Upheld'),
+        ('corrected', 'Reviewed — Coding Corrected'),
+        ('escalated_registry', 'Escalated to Cancer Registry'),
+    ]
+    REGISTRY_DISCREPANCY_CHOICES = [
+        ('concordant', 'Valid (Concordant with Cancer PathCHART)'),
+        ('unlikely_awaiting_review', 'Unlikely — Awaiting Clinical Override / Review'),
+        ('unlikely_overridden', 'Unlikely — Clinically Overridden'),
+        ('impossible_unresolved', 'Impossible — Unresolved Registry Discrepancy'),
+        ('impossible_exceptionally_documented', 'Impossible — Exceptionally Documented Override (Discrepancy Retained)'),
+        ('not_yet_reviewed', 'Not Yet Reviewed by Cancer PathCHART (Status 9)'),
+        ('validation_unavailable', 'Validation Unavailable (Year / Edition / Release Mismatch)'),
+        ('coding_incomplete', 'Coding Incomplete (Pending Topography / Histology)'),
+        ('not_applicable', 'Not Applicable'),
+        ('not_evaluated', 'Not Evaluated'),
+    ]
+
+    pathchart_release = models.ForeignKey(
+        'terminology.TerminologyRelease',
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='oncology_diagnoses',
+    )
+    pathchart_diagnosis_year = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    pathchart_full_key = models.CharField(max_length=32, blank=True, default='', db_index=True)
+    pathchart_raw_status = models.CharField(max_length=16, blank=True, default='')
+    pathchart_interpreted_status = models.CharField(
+        max_length=32,
+        choices=PATHCHART_STATUS_CHOICES,
+        default='not_evaluated',
+        db_index=True,
+    )
+    pathchart_validation_source = models.CharField(max_length=120, blank=True, default='')
+    pathchart_target_edition = models.CharField(max_length=16, blank=True, default='')
+    pathchart_interpretation_version = models.CharField(max_length=64, blank=True, default='')
+    pathchart_validated_at = models.DateTimeField(null=True, blank=True)
+    pathchart_is_overridden = models.BooleanField(default=False, db_index=True)
+    pathchart_override_reason = models.CharField(
+        max_length=64,
+        choices=PATHCHART_OVERRIDE_REASON_CHOICES,
+        blank=True,
+        default='',
+    )
+    pathchart_override_justification = models.TextField(blank=True, default='')
+    pathchart_overridden_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='pathchart_overrides',
+    )
+    pathchart_overridden_at = models.DateTimeField(null=True, blank=True)
+    pathchart_review_status = models.CharField(
+        max_length=32,
+        choices=PATHCHART_REVIEW_CHOICES,
+        default='not_required',
+        db_index=True,
+    )
+    pathchart_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='pathchart_reviews',
+    )
+    pathchart_reviewed_at = models.DateTimeField(null=True, blank=True)
+    pathchart_review_notes = models.TextField(blank=True, default='')
+    registry_discrepancy_status = models.CharField(
+        max_length=48,
+        choices=REGISTRY_DISCREPANCY_CHOICES,
+        default='not_evaluated',
+        db_index=True,
+    )
 
     # Phase 4 future oncology classification extension point (unused in Phase 1)
     future_classification_payload = models.JSONField(default=dict, blank=True)
@@ -656,3 +758,85 @@ class DiseaseEventRecord(models.Model):
     class Meta:
         db_table = 'dx_disease_event_ext'
         ordering = ['-event_date', '-id']
+
+
+class DiagnosisPathchartSnapshot(models.Model):
+    """
+    Immutable historical record of Cancer PathCHART site-morphology-behaviour validation,
+    clinical overrides, and coding reviews for a PatientDiagnosis.
+    Preserves the exact evaluation context over time as releases evolve.
+    """
+    TRIGGER_CHOICES = [
+        ('live_entry', 'Live Clinical Diagnosis Entry'),
+        ('edit', 'Diagnosis Edit'),
+        ('override_action', 'Documented Clinical Override'),
+        ('coding_review', 'Registrar / Clinical Coding Review'),
+        ('retrospective_batch', 'Retrospective Validation Batch'),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    diagnosis = models.ForeignKey(
+        PatientDiagnosis,
+        on_delete=models.PROTECT,
+        related_name='pathchart_snapshots',
+    )
+    topography_code = models.CharField(max_length=16, blank=True, default='')
+    morphology_code = models.CharField(max_length=10, blank=True, default='')
+    behaviour_code = models.CharField(max_length=4, blank=True, default='')
+    diagnosis_year = models.PositiveIntegerField(null=True, blank=True)
+
+    pathchart_release = models.ForeignKey(
+        'terminology.TerminologyRelease',
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name='diagnosis_snapshots',
+    )
+    release_version_snapshot = models.CharField(max_length=120, blank=True, default='')
+    target_icdo_edition = models.CharField(max_length=16, blank=True, default='')
+    interpretation_version = models.CharField(max_length=64, blank=True, default='')
+    combination = models.ForeignKey(
+        'terminology.CancerPathchartCombination',
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='diagnosis_snapshots',
+    )
+    full_key = models.CharField(max_length=32, blank=True, default='', db_index=True)
+    raw_status_code = models.CharField(max_length=16, blank=True, default='')
+    interpreted_status = models.CharField(max_length=32, default='not_evaluated', db_index=True)
+    registry_discrepancy_status = models.CharField(max_length=48, default='not_evaluated')
+    validation_trigger = models.CharField(max_length=32, choices=TRIGGER_CHOICES, default='live_entry')
+
+    is_overridden = models.BooleanField(default=False)
+    override_reason = models.CharField(max_length=64, blank=True, default='')
+    override_justification = models.TextField(blank=True, default='')
+    overridden_by_name = models.CharField(max_length=150, blank=True, default='')
+
+    review_status = models.CharField(max_length=32, default='not_required')
+    review_notes = models.TextField(blank=True, default='')
+    reviewed_by_name = models.CharField(max_length=150, blank=True, default='')
+
+    validated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='pathchart_validations_performed',
+    )
+    validated_by_name = models.CharField(max_length=150, blank=True, default='')
+    validated_at = models.DateTimeField(default=timezone.now, db_index=True)
+    snapshot_payload = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        db_table = 'dx_pathchart_snapshot'
+        ordering = ['-validated_at', '-id']
+        indexes = [
+            models.Index(fields=['diagnosis', '-validated_at'], name='idx_dx_pc_snap_dx_dt'),
+        ]
+
+    def __str__(self):
+        return (
+            f"Dx #{self.diagnosis_id} [{self.release_version_snapshot or 'N/A'}] "
+            f"{self.full_key or 'UNKEYED'} -> {self.interpreted_status}"
+        )

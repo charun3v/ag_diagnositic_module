@@ -163,7 +163,19 @@
 
                 <div id="histo-available-fields">
                     <div class="form-field" style="margin-bottom: 10px;">
-                        <label for="histology-search-input">Search Histopathology (name, morphology code, e.g. 8070/3, or validated alias like SCC, DLBCL, GBM)</label>
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:4px;">
+                            <label for="histology-search-input" style="margin:0;">Search Histopathology (name, morphology code, e.g. 8070/3, or validated alias like SCC, DLBCL, GBM)</label>
+                            <div style="display:flex; gap:10px; align-items:center; font-size:12px;">
+                                <label style="display:inline-flex; align-items:center; gap:4px; margin:0; font-weight:600;">
+                                    <input type="radio" name="pathchart_hist_mode" value="site_specific" checked> Site-Specific PathCHART (Recommended)
+                                </label>
+                                <label style="display:inline-flex; align-items:center; gap:4px; margin:0;">
+                                    <input type="radio" name="pathchart_hist_mode" value="all"> Show All Histologies
+                                </label>
+                            </div>
+                        </div>
+                        <div id="pathchart-hist-mode-hint" class="help-hint" style="margin-bottom:4px;">Select an assignable ICD-O topography &amp; diagnosis year to enable Cancer PathCHART site-specific histology filtering.</div>
+                        <div class="help-hint" style="margin-bottom:4px; color:#4a5568;">Note: The structured histology list is curated and non-exhaustive, and Cancer PathCHART status reflects biological plausibility (not clinical prevalence). If a verified histology term is absent, leave structured coding pending and record verbatim findings in Original Histopathology Report Text.</div>
                         <div class="autocomplete-wrapper">
                             <input type="text" id="histology-search-input" class="form-control" autocomplete="off"
                                    placeholder="Type histology term, morphology/behaviour code, or alias...">
@@ -175,6 +187,46 @@
                                 <div><strong>{{ selected_histology.histology_term }}</strong> — {{ selected_histology.histology_code.combined_code }} ({{ selected_histology.histology_code.behaviour.description }})</div>
                                 <button type="button" class="btn-access btn-sm" data-clear-ac>Clear</button>
                             {% endif %}
+                        </div>
+                    </div>
+
+                    <!-- Histology-First Reverse Anatomical Recommendations (Advisory Only) -->
+                    <div id="pathchart-site-recommendations" class="access-panel" style="display:none; margin: 10px 0; background:#f8fbff; border-color:#b8d4f0;">
+                        <div class="access-panel-header" style="background:#eaf3fc;">
+                            <span>🧭 Cancer PathCHART Anatomical Site Recommendations (Advisory Only — Select Site Explicitly)</span>
+                        </div>
+                        <div class="access-panel-body" id="pathchart-site-rec-body" style="padding:8px 12px;"></div>
+                    </div>
+
+                    <!-- Live Cancer PathCHART Site-Morphology-Behaviour Validation Banner & Override Panel -->
+                    <div id="pathchart-validation-panel" class="access-panel" style="margin: 10px 0; display:none;">
+                        <div class="access-panel-header" id="pathchart-val-header">
+                            <span>🧬 Cancer PathCHART Site–Morphology–Behaviour Validation</span>
+                            <span id="pathchart-val-badge" class="badge-pill"></span>
+                        </div>
+                        <div class="access-panel-body" style="padding:10px 12px;">
+                            <div id="pathchart-val-message" style="font-weight:600;"></div>
+                            <div id="pathchart-val-meta" class="help-hint" style="margin-top:4px;"></div>
+                            <div id="pathchart-val-timeline" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;"></div>
+
+                            <div id="pathchart-override-box" style="margin-top:10px; padding-top:10px; border-top:1px solid #d0d7de; {% if not form.pathchart_override_confirmed.errors and not form.pathchart_override_reason.errors and not form.pathchart_override_justification.errors and not form.pathchart_override_confirmed.value %}display:none;{% endif %}">
+                                <label style="display:inline-flex; align-items:center; gap:6px; font-weight:700; color:#8b0000;">
+                                    {{ form.pathchart_override_confirmed }} Confirm Documented Clinical Override (retains discrepancy flag for registry review)
+                                </label>
+                                {% if form.pathchart_override_confirmed.errors %}<div class="field-error">{{ form.pathchart_override_confirmed.errors|join:", " }}</div>{% endif %}
+                                <div class="form-grid" style="margin-top:6px;">
+                                    <div class="form-field">
+                                        <label for="id_pathchart_override_reason">Override Reason *</label>
+                                        {{ form.pathchart_override_reason }}
+                                        {% if form.pathchart_override_reason.errors %}<div class="field-error">{{ form.pathchart_override_reason.errors|join:", " }}</div>{% endif %}
+                                    </div>
+                                    <div class="form-field full-width">
+                                        <label for="id_pathchart_override_justification">Clinical / Pathology Justification *</label>
+                                        {{ form.pathchart_override_justification }}
+                                        {% if form.pathchart_override_justification.errors %}<div class="field-error">{{ form.pathchart_override_justification.errors|join:", " }}</div>{% endif %}
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
 

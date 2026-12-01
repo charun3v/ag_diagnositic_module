@@ -22,6 +22,8 @@ class Role(models.Model):
     cap_manage_roles = models.BooleanField(default=False)
     cap_view_reports = models.BooleanField(default=True)
     cap_export_data = models.BooleanField(default=False)
+    cap_override_pathchart = models.BooleanField(default=False)
+    cap_review_coding_discrepancies = models.BooleanField(default=False)
 
     class Meta:
         db_table = 'sbtblRole'

@@ -1,9 +1,54 @@
+
+# Python
 __pycache__/
 *.py[cod]
-*.sqlite3
-.env
+*.pyo
+
+# Virtual environments
 .venv/
 venv/
-staticfiles/
+env/
+
+# Database files
+*.sqlite3
+*.sqlite3-*
+*.db
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+
+# Backups and database exports
+backups/
+*.bak
+*.dump
+*.sql
+
+# Patient data and uploaded files
 media/
+patient_data/
+exports/
+
+# Reference data - temporarily excluded pending review
+reference_data/
+
+# Django generated files
+staticfiles/
+*.log
+
+# PyCharm
 .idea/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Generated histology reconciliation reports
+docs/local_only_histology_reconciliation.csv
+docs/unmatched_histology_reconciliation.csv

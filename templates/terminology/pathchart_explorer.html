@@ -1,0 +1,165 @@
+{% extends 'base.html' %}
+
+{% block title %}Cancer PathCHART Explorer & Reconciliation — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🧬 Cancer PathCHART Releases, Import Reconciliation &amp; Combination Browser</span>
+        <div style="display:flex; gap:6px;">
+            <a href="{% url 'terminology_missing_histologies' %}" class="btn-access btn-sm">🔬 Review {{ unmatched_morph_count }} Missing Histologies</a>
+            <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Back to Terminology Console</a>
+        </div>
+    </div>
+    <div class="access-panel-body">
+        <div class="form-grid" style="margin-bottom: 14px;">
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>Terminology Matching Summary</span></div>
+                <div class="access-panel-body">
+                    <div>Total Distinct Combinations: <strong>{{ total_combinations }}</strong></div>
+                    <div>Total Release-Year Validity Records: <strong>{{ total_validities }}</strong></div>
+                    <div>ICD-O Topography Sites Matched: <strong>{{ matched_site_count }}</strong> (Unmatched: <strong>{{ unmatched_site_count }}</strong>)</div>
+                    <div>Morphology/Behaviour Pairs Matched: <strong>{{ matched_morph_count }}</strong> (Unmatched: <strong>{{ unmatched_morph_count }}</strong>)</div>
+                </div>
+            </div>
+            <div class="access-panel" style="margin:0;">
+                <div class="access-panel-header"><span>Status Interpretation Policy (Official NCI SEER Sept 11, 2026)</span></div>
+                <div class="access-panel-body">
+                    <ul style="margin:0 0 0 18px; padding:0;">
+                        <li><strong>1 — Valid</strong>: Biologically valid ICD-O-3.2 site–histology–behaviour pair.</li>
+                        <li><strong>2 — Unlikely</strong>: Exceedingly rare; clinical justification / override required.</li>
+                        <li><strong>3 — Impossible</strong>: Biologically impossible; cannot be coded without documented exception + coding review.</li>
+                        <li><strong>9 — Not Reviewed for Year</strong>: Organ group not yet reviewed by Cancer PathCHART in that target year (falls to 0 by CPC2027).</li>
+                        <li><strong>Omitted Pairs</strong>: ICD-O-3 combinations omitted from CPC SMVL (unlikely/not reviewed across 2024–2027) are treated as Unlikely (2).</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Release</th>
+                    <th>Applicable Year</th>
+                    <th>Status</th>
+                    <th>Source Column</th>
+                    <th>Valid (1)</th>
+                    <th>Unlikely (2)</th>
+                    <th>Impossible (3)</th>
+                    <th>Not Yet Reviewed (9)</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in release_stats %}
+                <tr>
+                    <td><strong>{{ row.release.release_version }}</strong> {% if row.release.is_default %}<span class="badge-pill badge-success">Default</span>{% endif %}</td>
+                    <td>{{ row.release.applicable_year|default:"—" }}</td>
+                    <td>{% if row.release.is_active %}Active{% else %}Inactive{% endif %} ({{ row.release.validation_status }})</td>
+                    <td><code>{{ row.release.source_column }}</code></td>
+                    <td>{{ row.valid }}</td>
+                    <td>{{ row.unlikely }}</td>
+                    <td>{{ row.impossible }}</td>
+                    <td>{{ row.not_yet_reviewed }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="8">No Cancer PathCHART releases imported yet.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header"><span>🔍 Query Site–Morphology–Behaviour Matrix Across Releases</span></div>
+    <div class="access-panel-body">
+        <form method="get" class="form-grid" style="margin-bottom: 12px;">
+            <div class="form-field">
+                <label for="id_pc_site">ICD-O Site (e.g. C50.9 or C001)</label>
+                <input type="text" id="id_pc_site" name="site" value="{{ q_site }}" class="form-control" placeholder="C50.9">
+            </div>
+            <div class="form-field">
+                <label for="id_pc_morph">Morphology/Behaviour (e.g. 8500/3)</label>
+                <input type="text" id="id_pc_morph" name="morph" value="{{ q_morph }}" class="form-control" placeholder="8500/3">
+            </div>
+            <div class="form-field">
+                <label for="id_pc_status">Interpreted Status</label>
+                <select id="id_pc_status" name="status" class="form-control">
+                    <option value="">Any</option>
+                    <option value="valid" {% if q_status == 'valid' %}selected{% endif %}>Valid (1)</option>
+                    <option value="unlikely" {% if q_status == 'unlikely' %}selected{% endif %}>Unlikely (2)</option>
+                    <option value="impossible" {% if q_status == 'impossible' %}selected{% endif %}>Impossible (3)</option>
+                    <option value="not_yet_reviewed" {% if q_status == 'not_yet_reviewed' %}selected{% endif %}>Not Yet Reviewed (9)</option>
+                </select>
+            </div>
+            <div class="form-field" style="justify-content: flex-end;">
+                <label><input type="checkbox" name="unmatched" value="1" {% if unmatched_only %}checked{% endif %}> Unmatched Histologies Only</label>
+                <button type="submit" class="btn-access btn-primary btn-sm" style="margin-top:4px;">Search Combinations</button>
+            </div>
+        </form>
+
+        {% if sample_rows %}
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>FullKey</th>
+                    <th>Topography</th>
+                    <th>Morphology</th>
+                    {% for rel in releases %}
+                        <th>{{ rel.release_version }}</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in sample_rows %}
+                <tr>
+                    <td><code>{{ item.combination.full_key }}</code></td>
+                    <td>
+                        <strong>{{ item.combination.topography_code }}</strong>
+                        {% if item.combination.topography %}
+                            — {{ item.combination.topography.preferred_term }}
+                        {% else %}
+                            <span class="badge-pill badge-warning">Unmatched Site</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <strong>{{ item.combination.combined_morphology_code }}</strong>
+                        {% if item.combination.histology_code %}
+                            — {{ item.combination.histology_code.terms.first.histology_term|default:item.combination.combined_morphology_code }}
+                        {% else %}
+                            <span class="badge-pill badge-secondary">Unmatched in HistologyCode</span>
+                        {% endif %}
+                    </td>
+                    {% for rel in releases %}
+                        <td>
+                            {% for rel_ver, val in item.validities.items %}
+                                {% if rel_ver == rel.release_version %}
+                                    <span class="badge-pill {% if val.interpreted_status == 'valid' %}badge-success{% elif val.interpreted_status == 'unlikely' %}badge-warning{% elif val.interpreted_status == 'impossible' %}badge-danger{% else %}badge-secondary{% endif %}">
+                                        {{ val.raw_status_code }} ({{ val.get_interpreted_status_display }})
+                                    </span>
+                                {% endif %}
+                            {% endfor %}
+                        </td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        {% else %}
+        <p class="text-muted">Enter a site code (e.g. <code>C00.1</code>) or morphology code (e.g. <code>8015/3</code>) above to inspect cross-year Cancer PathCHART status transitions.</p>
+        {% endif %}
+    </div>
+</div>
+
+{% if unmatched_hist_pairs %}
+<div class="access-panel">
+    <div class="access-panel-header"><span>⚠️ Sample Cancer PathCHART Morphology/Behaviour Codes Not in ICD-O-3 v27 Histology Table ({{ unmatched_morph_count }} total, e.g. /2 in-situ variants)</span></div>
+    <div class="access-panel-body">
+        <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            {% for m, b, comb in unmatched_hist_pairs %}
+                <span class="badge-pill badge-secondary">{{ comb }}</span>
+            {% endfor %}
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

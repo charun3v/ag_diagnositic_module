@@ -1,0 +1,88 @@
+{% extends 'base.html' %}
+
+{% block title %}Cancer PathCHART Coding Review Worklist — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🩺 Cancer PathCHART Coding Discrepancy &amp; Override Review Worklist</span>
+        <a href="{% url 'diagnosis_research_export' %}" class="btn-access btn-sm">📊 Open Registry Export</a>
+    </div>
+    <div class="access-panel-body">
+        <div class="form-grid" style="margin-bottom: 12px;">
+            <div class="access-panel" style="margin:0;"><div class="access-panel-body">Impossible Flagged: <strong style="color:#b71c1c;">{{ counts.impossible }}</strong></div></div>
+            <div class="access-panel" style="margin:0;"><div class="access-panel-body">Unlikely Flagged: <strong style="color:#e65100;">{{ counts.unlikely }}</strong></div></div>
+            <div class="access-panel" style="margin:0;"><div class="access-panel-body">Pending Review: <strong>{{ counts.pending_review }}</strong></div></div>
+            <div class="access-panel" style="margin:0;"><div class="access-panel-body">Documented Overrides: <strong>{{ counts.overridden }}</strong></div></div>
+        </div>
+
+        <form method="get" class="form-grid" style="margin-bottom: 12px;">
+            <div class="form-field">
+                <label>PathCHART Status Filter</label>
+                <select name="status" class="form-control">
+                    <option value="flagged" {% if status_filter == 'flagged' %}selected{% endif %}>All Flagged / Non-Valid Discrepancies</option>
+                    <option value="all" {% if status_filter == 'all' %}selected{% endif %}>All Active Oncology Diagnoses</option>
+                    <option value="impossible" {% if status_filter == 'impossible' %}selected{% endif %}>Impossible (3)</option>
+                    <option value="unlikely" {% if status_filter == 'unlikely' %}selected{% endif %}>Unlikely (2)</option>
+                    <option value="not_yet_reviewed" {% if status_filter == 'not_yet_reviewed' %}selected{% endif %}>Not Yet Reviewed (9)</option>
+                    <option value="missing_combination" {% if status_filter == 'missing_combination' %}selected{% endif %}>Unlisted Combination</option>
+                    <option value="release_unavailable" {% if status_filter == 'release_unavailable' %}selected{% endif %}>Year Unavailable</option>
+                </select>
+            </div>
+            <div class="form-field">
+                <label>Review Workflow Status</label>
+                <select name="review_status" class="form-control">
+                    <option value="">Any Review Status</option>
+                    {% for k, lbl in review_choices %}
+                        <option value="{{ k }}" {% if review_filter == k %}selected{% endif %}>{{ lbl }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field">
+                <label>Diagnosis Year</label>
+                <input type="text" name="year" value="{{ year_filter }}" class="form-control" placeholder="e.g. 2025">
+            </div>
+            <div class="form-field" style="justify-content: flex-end;">
+                <label><input type="checkbox" name="override_only" value="1" {% if override_only %}checked{% endif %}> Overridden Only</label>
+                <button type="submit" class="btn-access btn-primary-action btn-sm" style="margin-top:4px;">Apply Filter</button>
+            </div>
+        </form>
+
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Patient</th>
+                    <th>Diagnosis</th>
+                    <th>Topography + Morphology</th>
+                    <th>Year / Release</th>
+                    <th>PathCHART Status</th>
+                    <th>Registry Discrepancy</th>
+                    <th>Override / Review Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for d in diagnoses %}
+                {% with det=d.oncology_details %}
+                <tr>
+                    <td><a href="{% url 'patient_detail' d.patient_id %}?tab=diagnoses">{{ d.patient_id }}</a></td>
+                    <td><a href="{% url 'diagnosis_detail' d.diagnosis_id %}">{{ d.short_display }}</a></td>
+                    <td><code>{{ det.selected_topography_code|default:'—' }}</code> + <code>{{ det.selected_combined_code|default:'—' }}</code></td>
+                    <td>{{ det.pathchart_diagnosis_year|default:'-' }} / {{ det.pathchart_release.release_version|default:det.pathchart_validation_source|default:'—' }}</td>
+                    <td><strong>{{ det.get_pathchart_interpreted_status_display }}</strong> {% if det.pathchart_raw_status %}({{ det.pathchart_raw_status }}){% endif %}</td>
+                    <td>{{ det.get_registry_discrepancy_status_display }}</td>
+                    <td>
+                        {% if det.pathchart_is_overridden %}<span class="badge-pill badge-warning">Overridden</span>{% endif %}
+                        {{ det.get_pathchart_review_status_display }}
+                    </td>
+                    <td><a href="{% url 'diagnosis_coding_review_action' d.diagnosis_id %}" class="btn-access btn-sm">Review</a></td>
+                </tr>
+                {% endwith %}
+                {% empty %}
+                <tr><td colspan="8">No diagnosis records match the current filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

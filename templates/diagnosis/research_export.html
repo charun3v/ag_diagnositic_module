@@ -7,8 +7,8 @@
     <div class="access-panel-header">
         <span>📊 Structured Diagnosis &amp; Cancer Registry Export</span>
         <div style="display: flex; gap: 6px;">
-            <a href="?category={{ filters.category }}&icd_code={{ filters.icd_code }}&topo_code={{ filters.topo_code }}&site_id={{ filters.site_id }}&status_id={{ filters.status_id }}&certainty_id={{ filters.certainty_id }}&mode={{ filters.mode }}{% if filters.primary_only %}&primary_only=1{% endif %}&format=csv" class="btn-access btn-approve btn-sm">⬇ Export Streaming CSV ({{ total_count }} records)</a>
-            <a href="?category={{ filters.category }}&icd_code={{ filters.icd_code }}&topo_code={{ filters.topo_code }}&site_id={{ filters.site_id }}&status_id={{ filters.status_id }}&certainty_id={{ filters.certainty_id }}&mode={{ filters.mode }}{% if filters.primary_only %}&primary_only=1{% endif %}&format=json" class="btn-access btn-sm">⬇ Export JSON ({{ total_count }} records)</a>
+            <a href="?category={{ filters.category }}&icd_code={{ filters.icd_code }}&topo_code={{ filters.topo_code }}&site_id={{ filters.site_id }}&status_id={{ filters.status_id }}&certainty_id={{ filters.certainty_id }}&pathchart_status={{ filters.pathchart_status }}&mode={{ filters.mode }}{% if filters.primary_only %}&primary_only=1{% endif %}&format=csv" class="btn-access btn-approve btn-sm">⬇ Export Streaming CSV ({{ total_count }} records)</a>
+            <a href="?category={{ filters.category }}&icd_code={{ filters.icd_code }}&topo_code={{ filters.topo_code }}&site_id={{ filters.site_id }}&status_id={{ filters.status_id }}&certainty_id={{ filters.certainty_id }}&pathchart_status={{ filters.pathchart_status }}&mode={{ filters.mode }}{% if filters.primary_only %}&primary_only=1{% endif %}&format=json" class="btn-access btn-sm">⬇ Export JSON ({{ total_count }} records)</a>
         </div>
     </div>
     <div class="access-panel-body">
@@ -58,6 +58,15 @@
                 </select>
             </div>
             <div class="form-field">
+                <label>PathCHART Status</label>
+                <select name="pathchart_status" class="form-control">
+                    <option value="">All PathCHART statuses</option>
+                    {% for k, label in pathchart_statuses %}
+                        <option value="{{ k }}" {% if filters.pathchart_status == k %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field">
                 <label>Export Privacy Mode</label>
                 <select name="mode" class="form-control">
                     {% if can_identifiable %}<option value="identifiable" {% if filters.mode == 'identifiable' %}selected{% endif %}>Identifiable (MR No. included)</option>{% endif %}
@@ -92,6 +101,8 @@
                         <th>Grade / Path Avail</th>
                         <th>Date</th>
                         <th>Certainty / Status</th>
+                        <th>PathCHART (Release / Status)</th>
+                        <th>Registry Discrepancy / Override</th>
                         <th>Primary Malig?</th>
                     </tr>
                 </thead>
@@ -109,10 +120,12 @@
                         <td>{{ r.histological_grade|default:'-' }} / {{ r.histopathology_availability|default:'-' }}</td>
                         <td>{{ r.date_of_diagnosis }}</td>
                         <td>{{ r.diagnostic_certainty }} / {{ r.clinical_status }}</td>
+                        <td>{{ r.pathchart_release_version|default:'—' }} / {{ r.pathchart_interpreted_status|default:'-' }} {% if r.pathchart_raw_status %}({{ r.pathchart_raw_status }}){% endif %}</td>
+                        <td>{{ r.registry_discrepancy_status|default:'-' }} {% if r.pathchart_override_flag %}<span class="badge-pill badge-warning">Overridden</span>{% endif %}</td>
                         <td>{% if r.is_independent_primary_malignancy %}Yes{% else %}No{% endif %}</td>
                     </tr>
                     {% empty %}
-                    <tr><td colspan="12">No diagnosis records match the selected filters.</td></tr>
+                    <tr><td colspan="14">No diagnosis records match the selected filters.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>

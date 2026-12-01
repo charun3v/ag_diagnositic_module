@@ -3,7 +3,8 @@ from pathlib import Path
 
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
-from django.db.models import Count, ProtectedError
+from django.db import transaction
+from django.db.models import Count, ProtectedError, Q
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
@@ -16,6 +17,8 @@ from terminology.models import (
     AnatomicalSubsite,
     AnatomicalSubsiteMapping,
     BasisOfDiagnosis,
+    CancerPathchartCombination,
+    CancerPathchartValidity,
     ClinicalStatus,
     DiagnosticCertainty,
     HistologicalGrade,
@@ -27,6 +30,7 @@ from terminology.models import (
     ICD11Synonym,
     ICDOTopography,
     ICDOTopographyTerm,
+    MissingHistologyReconciliation,
     TerminologyImportHistory,
     TerminologyRelease,
     TumourBehaviour,
@@ -37,6 +41,15 @@ from terminology.services.mapping_service import (
     get_approved_topography_candidates,
     get_approved_topography_for_location,
     has_unapproved_mapping_for_location,
+)
+from terminology.services.pathchart_importer import import_cancer_pathchart_file
+from terminology.services.pathchart_validator import (
+    compare_combination_across_releases,
+    extract_diagnosis_year,
+    get_active_pathchart_releases,
+    get_recommended_sites_for_histology,
+    search_pathchart_histologies,
+    validate_site_morphology_behaviour,
 )
 from terminology.services.search import (
     _serialize_topography,
@@ -80,6 +93,8 @@ def api_icd11_tree(request):
 @require_GET
 def api_histology_search(request):
     q = request.GET.get('q', '')
+    topography_code = request.GET.get('topography_code', '').strip()
+    mode = request.GET.get('mode', '').strip()
     try:
         limit = int(request.GET.get('limit', 25))
     except ValueError:
@@ -88,7 +103,216 @@ def api_histology_search(request):
         offset = int(request.GET.get('offset', 0))
     except ValueError:
         offset = 0
+    if topography_code or mode in ('site_specific', 'all'):
+        dx_year = extract_diagnosis_year(diagnosis_year=request.GET.get('diagnosis_year'))
+        if dx_year is None and request.GET.get('diagnosis_date'):
+            raw_d = request.GET.get('diagnosis_date', '').strip()
+            if len(raw_d) >= 4 and raw_d[:4].isdigit():
+                dx_year = int(raw_d[:4])
+        rel_raw = request.GET.get('release_id', '').strip()
+        rel_id = int(rel_raw) if rel_raw.isdigit() else None
+        include_unlikely = request.GET.get('include_unlikely', '1') != '0'
+        return JsonResponse(
+            search_pathchart_histologies(
+                query=q,
+                topography_code=topography_code,
+                diagnosis_year=dx_year,
+                release_id=rel_id,
+                mode=mode or 'site_specific',
+                include_unlikely=include_unlikely,
+                limit=limit,
+            )
+        )
     return JsonResponse(search_histology(q, limit=limit, offset=offset))
+
+
+@login_required
+@require_GET
+def api_pathchart_validate(request):
+    topo_code = request.GET.get('topography_code', '').strip()
+    morph = request.GET.get('morphology_code', '').strip()
+    beh = request.GET.get('behaviour_code', '').strip()
+    category = request.GET.get('diagnosis_category', '').strip() or None
+    dx_year = extract_diagnosis_year(diagnosis_year=request.GET.get('diagnosis_year'))
+    if dx_year is None and request.GET.get('diagnosis_date'):
+        raw_d = request.GET.get('diagnosis_date', '').strip()
+        if len(raw_d) >= 4 and raw_d[:4].isdigit():
+            dx_year = int(raw_d[:4])
+    rel_raw = request.GET.get('release_id', '').strip()
+    rel_id = int(rel_raw) if rel_raw.isdigit() else None
+
+    result = validate_site_morphology_behaviour(
+        topography_code=topo_code,
+        morphology_code=morph,
+        behaviour_code=beh,
+        diagnosis_year=dx_year,
+        diagnosis_category=category,
+        preferred_release_id=rel_id,
+        include_timeline=True,
+    )
+    rel_obj = result.get('release')
+    payload = {
+        **result,
+        'release': (
+            {
+                'id': rel_obj.id,
+                'release_version': rel_obj.release_version,
+                'applicable_year': rel_obj.applicable_year,
+                'source_column': rel_obj.source_column,
+            }
+            if rel_obj
+            else None
+        ),
+    }
+    return JsonResponse(payload)
+
+
+@login_required
+@require_GET
+def api_pathchart_histologies(request):
+    q = request.GET.get('q', '')
+    topo_code = request.GET.get('topography_code', '').strip()
+    mode = request.GET.get('mode', 'site_specific').strip()
+    include_unlikely = request.GET.get('include_unlikely', '1') != '0'
+    beh_filter = request.GET.get('behaviour_code', '').strip()
+    dx_year = extract_diagnosis_year(diagnosis_year=request.GET.get('diagnosis_year'))
+    if dx_year is None and request.GET.get('diagnosis_date'):
+        raw_d = request.GET.get('diagnosis_date', '').strip()
+        if len(raw_d) >= 4 and raw_d[:4].isdigit():
+            dx_year = int(raw_d[:4])
+    rel_raw = request.GET.get('release_id', '').strip()
+    rel_id = int(rel_raw) if rel_raw.isdigit() else None
+    try:
+        limit = min(int(request.GET.get('limit', 35)), 100)
+    except ValueError:
+        limit = 35
+    return JsonResponse(
+        search_pathchart_histologies(
+            query=q,
+            topography_code=topo_code,
+            diagnosis_year=dx_year,
+            release_id=rel_id,
+            mode=mode,
+            include_unlikely=include_unlikely,
+            behaviour_filter=beh_filter,
+            limit=limit,
+        )
+    )
+
+
+@login_required
+@require_GET
+def api_pathchart_sites(request):
+    morph = request.GET.get('morphology_code', '').strip()
+    beh = request.GET.get('behaviour_code', '').strip()
+    q = request.GET.get('q', '').strip()
+    dx_year = extract_diagnosis_year(diagnosis_year=request.GET.get('diagnosis_year'))
+    if dx_year is None and request.GET.get('diagnosis_date'):
+        raw_d = request.GET.get('diagnosis_date', '').strip()
+        if len(raw_d) >= 4 and raw_d[:4].isdigit():
+            dx_year = int(raw_d[:4])
+    rel_raw = request.GET.get('release_id', '').strip()
+    rel_id = int(rel_raw) if rel_raw.isdigit() else None
+    try:
+        limit = min(int(request.GET.get('limit', 40)), 100)
+    except ValueError:
+        limit = 40
+    return JsonResponse(
+        get_recommended_sites_for_histology(
+            morphology_code=morph,
+            behaviour_code=beh,
+            diagnosis_year=dx_year,
+            release_id=rel_id,
+            query=q,
+            limit=limit,
+        )
+    )
+
+
+@login_required
+@require_GET
+def api_pathchart_releases(request):
+    releases = get_active_pathchart_releases()
+    return JsonResponse({
+        'releases': [
+            {
+                'id': r.id,
+                'release_version': r.release_version,
+                'applicable_year': r.applicable_year,
+                'source_column': r.source_column,
+                'combination_count': r.combination_count,
+                'is_default': r.is_default,
+                'status_interpretation_version': r.status_interpretation_version,
+            }
+            for r in releases
+        ],
+        'supported_years': [r.applicable_year for r in releases if r.applicable_year],
+        'status_legend': {
+            '1': {'interpreted_status': 'valid', 'label': 'Valid'},
+            '2': {'interpreted_status': 'unlikely', 'label': 'Unlikely / Rare (Requires Override Justification)'},
+            '3': {'interpreted_status': 'impossible', 'label': 'Impossible Combination (Hard Alert)'},
+            '9': {'interpreted_status': 'not_yet_reviewed', 'label': 'Not Yet Reviewed by Cancer PathCHART'},
+        },
+    })
+
+
+@login_required
+@require_GET
+def api_pathchart_combination_detail(request):
+    full_key = request.GET.get('full_key', '').strip().upper()
+    if not full_key:
+        topo = request.GET.get('topography_code', '').strip().upper().replace('.', '')
+        morph = request.GET.get('morphology_code', '').strip().zfill(4)
+        beh = request.GET.get('behaviour_code', '').strip()
+        if topo and morph and beh:
+            full_key = f"{topo}{morph}{beh}"
+    comb = CancerPathchartCombination.objects.filter(full_key=full_key).select_related('topography', 'histology_code').first()
+    if not comb:
+        return JsonResponse({'found': False, 'full_key': full_key, 'timeline': []})
+    vals = (
+        CancerPathchartValidity.objects.filter(combination=comb)
+        .select_related('release')
+        .order_by('release__applicable_year')
+    )
+    return JsonResponse({
+        'found': True,
+        'full_key': comb.full_key,
+        'topography_code': comb.topography_code,
+        'topography_term': comb.topography.preferred_term if comb.topography_id else '',
+        'combined_morphology_code': comb.combined_morphology_code,
+        'histology_term': (
+            comb.histology_code.terms.filter(is_preferred=True).values_list('histology_term', flat=True).first()
+            or comb.histology_code.terms.values_list('histology_term', flat=True).first()
+            or ''
+        ) if comb.histology_code_id else '',
+        'is_site_matched': comb.is_site_matched,
+        'is_histology_matched': comb.is_histology_matched,
+        'timeline': [
+            {
+                'release_version': v.release.release_version,
+                'applicable_year': v.release.applicable_year,
+                'raw_status_code': v.raw_status_code,
+                'interpreted_status': v.interpreted_status,
+            }
+            for v in vals
+        ],
+    })
+
+
+@login_required
+@require_GET
+def api_pathchart_compare(request):
+    """Explicitly non-authoritative cross-year comparison endpoint for clinical/QA reference."""
+    topo = request.GET.get('topography_code', '').strip()
+    morph = request.GET.get('morphology_code', '').strip()
+    beh = request.GET.get('behaviour_code', '').strip()
+    return JsonResponse(
+        compare_combination_across_releases(
+            topography_code=topo,
+            morphology_code=morph,
+            behaviour_code=beh,
+        )
+    )
 
 
 @login_required
@@ -185,6 +409,9 @@ def terminology_admin_dashboard(request):
         ),
         'releases': TerminologyRelease.objects.all(),
         'recent_imports': TerminologyImportHistory.objects.all()[:10],
+        'pathchart_comb_count': CancerPathchartCombination.objects.count(),
+        'pathchart_validity_count': CancerPathchartValidity.objects.count(),
+        'pathchart_releases': TerminologyRelease.objects.filter(classification_system='PathCHART').order_by('applicable_year'),
     }
     return render(request, 'terminology/admin_dashboard.html', context)
 
@@ -200,9 +427,9 @@ def terminology_import_upload(request):
             messages.error(request, 'Please choose a terminology file to validate/import.')
             return redirect('terminology_admin_dashboard')
         lower_name = uploaded.name.lower()
-        if term_type == 'icdo_topography':
+        if term_type in ('icdo_topography', 'cancer_pathchart'):
             if not (lower_name.endswith('.xlsx') or lower_name.endswith('.csv')):
-                messages.error(request, 'ICD-O Topography supports .xlsx or .csv files.')
+                messages.error(request, 'This terminology supports .xlsx or .csv files.')
                 return redirect('terminology_admin_dashboard')
             suffix = '.csv' if lower_name.endswith('.csv') else '.xlsx'
         else:
@@ -228,6 +455,11 @@ def terminology_import_upload(request):
                     release_version=source_version or 'ICD-O-3 Rev.1 (2013)',
                     user=request.user,
                 )
+            elif term_type == 'cancer_pathchart':
+                res = import_cancer_pathchart_file(
+                    tmp_path, dry_run=dry_run, user=request.user
+                )
+                history = res['history']
             else:
                 history = import_histology_workbook(
                     tmp_path, dry_run=dry_run, source_version=source_version, user=request.user
@@ -284,7 +516,16 @@ def releases_manage_view(request):
         rel = get_object_or_404(TerminologyRelease, pk=request.POST.get('release_id'))
         action = request.POST.get('action')
         if action == 'toggle_active':
-            rel.is_active = not rel.is_active
+            target_active = not rel.is_active
+            if target_active and rel.classification_system == 'PathCHART':
+                if rel.validation_status != 'validated' or not rel.clinical_interpretation_verified:
+                    messages.error(
+                        request,
+                        f"Cannot activate PathCHART release '{rel.release_version}': "
+                        "technical validation and official clinical interpretation verification are both required.",
+                    )
+                    return redirect('terminology_releases_manage')
+            rel.is_active = target_active
             if not rel.is_active:
                 rel.is_default = False
             rel.save(update_fields=['is_active', 'is_default'])
@@ -292,14 +533,23 @@ def releases_manage_view(request):
         elif action == 'set_default':
             if rel.validation_status != 'validated':
                 messages.error(request, 'Only validated terminology releases may be marked as default.')
+            elif rel.classification_system == 'PathCHART' and not rel.clinical_interpretation_verified:
+                messages.error(
+                    request,
+                    'Cannot mark an unverified Cancer PathCHART release as default.',
+                )
             else:
-                TerminologyRelease.objects.filter(
-                    classification_system=rel.classification_system
-                ).exclude(pk=rel.pk).update(is_default=False)
+                scope_qs = TerminologyRelease.objects.filter(
+                    classification_system=rel.classification_system,
+                    edition=rel.edition,
+                )
+                if rel.applicable_year is not None:
+                    scope_qs = scope_qs.filter(applicable_year=rel.applicable_year)
+                scope_qs.exclude(pk=rel.pk).update(is_default=False)
                 rel.is_active = True
                 rel.is_default = True
                 rel.save(update_fields=['is_active', 'is_default'])
-                messages.success(request, f"Set {rel} as default for {rel.classification_system}.")
+                messages.success(request, f"Set {rel} as default.")
         return redirect('terminology_releases_manage')
     return render(request, 'terminology/releases_manage.html', {
         'releases': TerminologyRelease.objects.all(),
@@ -709,4 +959,197 @@ def lookups_manage_view(request):
         'statuses': ClinicalStatus.objects.all(),
         'availabilities': HistopathologyAvailability.objects.all(),
         'grades': HistologicalGrade.objects.all(),
+    })
+
+
+@capability_required(can_manage_terminology)
+def pathchart_explorer_view(request):
+    releases = list(
+        TerminologyRelease.objects.filter(classification_system='PathCHART').order_by('applicable_year')
+    )
+    release_stats = []
+    for rel in releases:
+        counts = dict(
+            CancerPathchartValidity.objects.filter(release=rel)
+            .values_list('interpreted_status')
+            .annotate(total=Count('id'))
+        )
+        release_stats.append({
+            'release': rel,
+            'valid': counts.get('valid', 0),
+            'unlikely': counts.get('unlikely', 0),
+            'impossible': counts.get('impossible', 0),
+            'not_yet_reviewed': counts.get('not_yet_reviewed', 0),
+        })
+
+    q_site = request.GET.get('site', '').strip().upper()
+    q_morph = request.GET.get('morph', '').strip()
+    q_status = request.GET.get('status', '').strip()
+    q_release_id = request.GET.get('release_id', '').strip()
+    unmatched_only = request.GET.get('unmatched', '') == '1'
+
+    combos_qs = CancerPathchartCombination.objects.select_related('topography', 'histology_code')
+    if q_site:
+        combos_qs = combos_qs.filter(
+            dotless_topography_code__icontains=q_site.replace('.', '')
+        )
+    if q_morph:
+        combos_qs = combos_qs.filter(combined_morphology_code__icontains=q_morph)
+    if unmatched_only:
+        combos_qs = combos_qs.filter(is_histology_matched=False)
+
+    if q_status or q_release_id:
+        val_filter = {}
+        if q_status:
+            val_filter['validities__interpreted_status'] = q_status
+        if q_release_id and q_release_id.isdigit():
+            val_filter['validities__release_id'] = int(q_release_id)
+        combos_qs = combos_qs.filter(**val_filter).distinct()
+
+    sample_rows = []
+    if q_site or q_morph or unmatched_only or q_status:
+        for c in combos_qs[:50]:
+            vals = {
+                v.release.release_version: v
+                for v in c.validities.select_related('release').order_by('release__applicable_year')
+            }
+            sample_rows.append({'combination': c, 'validities': vals})
+
+    unmatched_hist_pairs = (
+        CancerPathchartCombination.objects.filter(is_histology_matched=False)
+        .values_list('morphology_code', 'behaviour_code', 'combined_morphology_code')
+        .distinct()
+        .order_by('morphology_code', 'behaviour_code')[:40]
+    )
+
+    return render(request, 'terminology/pathchart_explorer.html', {
+        'release_stats': release_stats,
+        'releases': releases,
+        'total_combinations': CancerPathchartCombination.objects.count(),
+        'total_validities': CancerPathchartValidity.objects.count(),
+        'matched_site_count': CancerPathchartCombination.objects.filter(is_site_matched=True).values('dotless_topography_code').distinct().count(),
+        'unmatched_site_count': CancerPathchartCombination.objects.filter(is_site_matched=False).values('dotless_topography_code').distinct().count(),
+        'matched_morph_count': CancerPathchartCombination.objects.filter(is_histology_matched=True).values('combined_morphology_code').distinct().count(),
+        'unmatched_morph_count': CancerPathchartCombination.objects.filter(is_histology_matched=False).values('combined_morphology_code').distinct().count(),
+        'unmatched_hist_pairs': list(unmatched_hist_pairs),
+        'sample_rows': sample_rows,
+        'q_site': q_site,
+        'q_morph': q_morph,
+        'q_status': q_status,
+        'q_release_id': q_release_id,
+        'unmatched_only': unmatched_only,
+    })
+
+
+@capability_required(can_manage_terminology)
+def missing_histologies_review_view(request):
+    """
+    Administrative workflow to review Cancer PathCHART unmatched morphology-behaviour pairs
+    and selectively import ONLY officially verified terms into HistologyCode / HistologyTerm.
+    """
+    if request.method == 'POST':
+        rec_id = request.POST.get('rec_id')
+        action = request.POST.get('action', '')
+        rec = get_object_or_404(MissingHistologyReconciliation, pk=rec_id)
+        notes = request.POST.get('review_notes', '').strip()
+
+        if action == 'import_verified':
+            official_term = (request.POST.get('verified_official_term') or rec.verified_official_term).strip()
+            source_ver = (request.POST.get('official_term_source') or rec.official_term_source or 'ICD-O-3.2 SEER PathCHART Reviewed').strip()
+            if not official_term:
+                messages.error(request, f"Cannot import {rec.combined_code}: verified official histology term is required.")
+                return redirect(request.get_full_path())
+            beh_obj = TumourBehaviour.objects.filter(code=rec.behaviour_code).first()
+            if not beh_obj:
+                messages.error(request, f"TumourBehaviour '/{rec.behaviour_code}' not found in reference table.")
+                return redirect(request.get_full_path())
+
+            with transaction.atomic():
+                hc, _ = HistologyCode.objects.get_or_create(
+                    morphology_code=rec.morphology_code,
+                    behaviour_code=rec.behaviour_code,
+                    source_version=source_ver[:120],
+                    defaults={
+                        'behaviour': beh_obj,
+                        'combined_code': rec.combined_code,
+                        'is_active': True,
+                    },
+                )
+                HistologyTerm.objects.get_or_create(
+                    histology_code=hc,
+                    original_label=official_term[:500],
+                    source_version=source_ver[:120],
+                    defaults={
+                        'histology_term': official_term[:500],
+                        'histology_term_lower': official_term.lower()[:500],
+                        'is_preferred': True,
+                        'is_active': True,
+                    },
+                )
+                TerminologyRelease.objects.get_or_create(
+                    classification_system='ICD-O-Morphology',
+                    release_version=source_ver[:120],
+                    defaults={
+                        'edition': '3',
+                        'revision': '3.2 (Reviewed Addition)',
+                        'source_organisation': 'NCI SEER / Hospital Terminology Committee',
+                        'validation_status': 'validated',
+                        'is_active': True,
+                    },
+                )
+                CancerPathchartCombination.objects.filter(
+                    morphology_code=rec.morphology_code,
+                    behaviour_code=rec.behaviour_code,
+                ).update(histology_code=hc, is_histology_matched=True)
+
+                rec.verified_official_term = official_term[:500]
+                rec.official_term_source = source_ver[:255]
+                rec.review_status = 'imported'
+                rec.reviewed_by = request.user.username
+                rec.reviewed_at = timezone.now()
+                rec.review_notes = notes
+                rec.imported_histology_code = hc
+                rec.save()
+            messages.success(request, f"Imported verified term '{official_term}' ({rec.combined_code}) into local histology master.")
+        elif action in ('verify_ready', 'defer', 'reset_pending'):
+            rec.review_status = {
+                'verify_ready': 'verified_ready',
+                'defer': 'deferred',
+                'reset_pending': 'pending',
+            }[action]
+            if request.POST.get('verified_official_term'):
+                rec.verified_official_term = request.POST.get('verified_official_term', '').strip()[:500]
+            rec.reviewed_by = request.user.username
+            rec.reviewed_at = timezone.now()
+            rec.review_notes = notes
+            rec.save()
+            messages.success(request, f"Updated review status for {rec.combined_code} to {rec.get_review_status_display()}.")
+        return redirect(request.get_full_path())
+
+    q = request.GET.get('q', '').strip()
+    status_filter = request.GET.get('review_status', '').strip()
+    priority_only = request.GET.get('priority', '') == '1'
+
+    qs = MissingHistologyReconciliation.objects.all()
+    if q:
+        qs = qs.filter(
+            Q(combined_code__icontains=q)
+            | Q(verified_official_term__icontains=q)
+            | Q(local_partial_matches__icontains=q)
+        )
+    if status_filter:
+        qs = qs.filter(review_status=status_filter)
+    if priority_only:
+        qs = qs.filter(valid_count__gt=0)
+
+    return render(request, 'terminology/missing_histologies_review.html', {
+        'records': qs[:200],
+        'total_count': MissingHistologyReconciliation.objects.count(),
+        'priority_count': MissingHistologyReconciliation.objects.filter(valid_count__gt=0).count(),
+        'imported_count': MissingHistologyReconciliation.objects.filter(review_status='imported').count(),
+        'pending_count': MissingHistologyReconciliation.objects.filter(review_status='pending').count(),
+        'q': q,
+        'status_filter': status_filter,
+        'priority_only': priority_only,
+        'review_choices': MissingHistologyReconciliation.REVIEW_CHOICES,
     })

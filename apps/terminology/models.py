@@ -403,6 +403,7 @@ class TerminologyImportHistory(models.Model):
         ('icd11', 'ICD-11 MMS'),
         ('histology', 'Histopathology (ICD-O-3)'),
         ('icdo_topography', 'ICD-O Topography'),
+        ('cancer_pathchart', 'Cancer PathCHART'),
     ]
     STATUS_CHOICES = [
         ('completed', 'Completed'),
@@ -513,6 +514,13 @@ class TerminologyRelease(models.Model):
     validation_status = models.CharField(max_length=24, choices=VALIDATION_CHOICES, default='draft', db_index=True)
     is_active = models.BooleanField(default=True, db_index=True)
     is_default = models.BooleanField(default=False, db_index=True)
+    applicable_year = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    source_worksheet = models.CharField(max_length=120, blank=True, default='')
+    source_column = models.CharField(max_length=64, blank=True, default='')
+    status_interpretation_version = models.CharField(max_length=64, blank=True, default='')
+    clinical_interpretation_verified = models.BooleanField(default=False, db_index=True)
+    target_icdo_edition = models.CharField(max_length=16, blank=True, default='3', db_index=True)
+    combination_count = models.PositiveIntegerField(default=0)
     notes = models.TextField(blank=True, default='')
 
     class Meta:
@@ -523,12 +531,24 @@ class TerminologyRelease(models.Model):
                 fields=['classification_system', 'release_version'],
                 name='uniq_term_release_sys_ver',
             ),
+            models.UniqueConstraint(
+                fields=['classification_system', 'applicable_year', 'edition'],
+                condition=models.Q(is_default=True, is_active=True, applicable_year__isnull=False),
+                name='uniq_term_release_active_default_year_ed',
+            ),
         ]
 
     def clean(self):
         from django.core.exceptions import ValidationError
         if self.is_default and self.validation_status != 'validated':
             raise ValidationError('A terminology release cannot be marked as default until validation is completed.')
+        if self.classification_system == 'PathCHART':
+            if (self.is_active or self.is_default) and not self.clinical_interpretation_verified:
+                raise ValidationError(
+                    'A Cancer PathCHART release cannot be activated for clinical validation until its status interpretation rules are verified against official documentation.'
+                )
+            if self.is_default and self.validation_status != 'validated':
+                raise ValidationError('Only technically validated PathCHART releases can be marked as default.')
 
     def __str__(self):
         ed_rev = f"Ed.{self.edition}" if self.edition else ""
@@ -766,3 +786,169 @@ class AnatomicalSubsiteMapping(BaseAnatomicalMapping):
     def __str__(self):
         target = self.topography.code if self.topography_id else 'UNMAPPED'
         return f"{self.local_subsite} -> {target} [{self.mapping_status}]"
+
+
+class CancerPathchartCombination(models.Model):
+    """
+    Distinct Site + Histology + Behaviour tuple imported from Cancer PathCHART SMVL.
+    Links cleanly to ICDOTopography and HistologyCode without modifying either master table,
+    while retaining unmatched reference combinations for research and audit completeness.
+    """
+    id = models.BigAutoField(primary_key=True)
+    legacy_key = models.CharField(max_length=32, blank=True, default='', db_index=True)
+    full_key = models.CharField(max_length=32, unique=True)
+    dotless_topography_code = models.CharField(max_length=8, db_index=True)
+    topography_code = models.CharField(max_length=12, db_index=True)
+    morphology_code = models.CharField(max_length=8, db_index=True)
+    behaviour_code = models.CharField(max_length=4, db_index=True)
+    combined_morphology_code = models.CharField(max_length=12, db_index=True)
+
+    topography = models.ForeignKey(
+        ICDOTopography,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='pathchart_combinations',
+    )
+    histology_code = models.ForeignKey(
+        HistologyCode,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='pathchart_combinations',
+    )
+    is_site_matched = models.BooleanField(default=False, db_index=True)
+    is_histology_matched = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'term_cpc_combination'
+        ordering = ['dotless_topography_code', 'morphology_code', 'behaviour_code']
+        indexes = [
+            models.Index(
+                fields=['dotless_topography_code', 'morphology_code', 'behaviour_code'],
+                name='idx_cpc_site_morph_beh',
+            ),
+            models.Index(
+                fields=['morphology_code', 'behaviour_code', 'dotless_topography_code'],
+                name='idx_cpc_morph_beh_site',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.full_key} ({self.topography_code} + {self.combined_morphology_code})"
+
+
+class CancerPathchartValidity(models.Model):
+    """
+    Per-release Cancer PathCHART Site-Morphology-Behaviour validation status.
+    Preserves the verbatim raw workbook code independently from the clinical/registry
+    interpretation layer.
+    """
+    INTERPRETED_CHOICES = [
+        ('valid', 'Valid'),
+        ('unlikely', 'Unlikely / Rare (Requires Review)'),
+        ('impossible', 'Impossible Combination'),
+        ('not_yet_reviewed', 'Not Yet Reviewed by Cancer PathCHART'),
+        ('unverified_code', 'Unverified Numeric Code'),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    combination = models.ForeignKey(
+        CancerPathchartCombination,
+        on_delete=models.CASCADE,
+        related_name='validities',
+    )
+    release = models.ForeignKey(
+        TerminologyRelease,
+        on_delete=models.CASCADE,
+        related_name='pathchart_validities',
+    )
+    raw_status_code = models.CharField(max_length=8, db_index=True)
+    interpreted_status = models.CharField(
+        max_length=32,
+        choices=INTERPRETED_CHOICES,
+        db_index=True,
+    )
+    source_column = models.CharField(max_length=32, blank=True, default='')
+    source_row_number = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'term_cpc_validity'
+        constraints = [
+            models.UniqueConstraint(
+                fields=['combination', 'release'],
+                name='uniq_cpc_validity_comb_rel',
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=['release', 'interpreted_status'],
+                name='idx_cpc_val_rel_status',
+            ),
+            models.Index(
+                fields=['release', 'combination', 'interpreted_status'],
+                name='idx_cpc_val_rel_comb_stat',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.release.release_version}: {self.combination.full_key} = {self.raw_status_code} ({self.interpreted_status})"
+
+
+class MissingHistologyReconciliation(models.Model):
+    """
+    Administrative reconciliation & review record for morphology-behaviour pairs
+    present in Cancer PathCHART SMVL that are absent from the local ICD-O-3 HistologyCode master.
+    Never creates synthetic labels; requires official verification prior to import.
+    """
+    ACTION_CHOICES = [
+        ('priority_verified_import', 'Priority Review — Has Valid Combinations; Verify & Import'),
+        ('in_situ_variant', 'In-Situ Variant (/2) — Verify & Add When Clinically Needed'),
+        ('cns_benign_borderline', 'Benign/Borderline (/0 or /1) — Verify CNS/Site Scope'),
+        ('rare_or_secondary', 'Rare/Metastatic (/6 or /9 or Unlikely-only) — Review Only'),
+        ('pending_assessment', 'Pending Terminology Assessment'),
+    ]
+    REVIEW_CHOICES = [
+        ('pending', 'Pending Clinical & Terminology Review'),
+        ('verified_ready', 'Official Term Verified — Ready to Import'),
+        ('imported', 'Imported into Local Histology Master'),
+        ('deferred', 'Deferred / Not Required Locally'),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    morphology_code = models.CharField(max_length=8, db_index=True)
+    behaviour_code = models.CharField(max_length=4, db_index=True)
+    combined_code = models.CharField(max_length=12, unique=True)
+    applicable_years = models.CharField(max_length=64, blank=True, default='')
+
+    valid_count = models.PositiveIntegerField(default=0)
+    unlikely_count = models.PositiveIntegerField(default=0)
+    impossible_count = models.PositiveIntegerField(default=0)
+    not_reviewed_count = models.PositiveIntegerField(default=0)
+    associated_sites_sample = models.TextField(blank=True, default='')
+    local_partial_matches = models.TextField(blank=True, default='')
+
+    verified_official_term = models.CharField(max_length=500, blank=True, default='')
+    official_term_source = models.CharField(max_length=255, blank=True, default='')
+    recommended_action = models.CharField(max_length=40, choices=ACTION_CHOICES, default='pending_assessment')
+    review_status = models.CharField(max_length=32, choices=REVIEW_CHOICES, default='pending', db_index=True)
+    reviewed_by = models.CharField(max_length=150, blank=True, default='')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_notes = models.TextField(blank=True, default='')
+    imported_histology_code = models.ForeignKey(
+        HistologyCode,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name='reconciliation_records',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'term_cpc_missing_histology'
+        ordering = ['-valid_count', 'combined_code']
+
+    def __str__(self):
+        return f"{self.combined_code} [{self.review_status}] (valid={self.valid_count})"

@@ -19,6 +19,8 @@ from core.permissions import (
     can_enter_clinical,
     can_export_identifiable,
     can_export_research,
+    can_override_pathchart,
+    can_review_coding_discrepancies,
     can_view_patients,
     capability_required,
 )
@@ -27,15 +29,18 @@ from diagnosis.forms import (
     DiagnosisEntryForm,
     DiagnosisInactivateForm,
     DiagnosisRelationshipForm,
+    PathchartCodingReviewForm,
     RetrospectiveCodingForm,
 )
 from diagnosis.models import (
+    DiagnosisPathchartSnapshot,
     DiagnosisRelationship,
     DiagnosisStatusHistory,
     OncologyDiagnosisDetails,
     PatientDiagnosis,
 )
 from diagnosis.services import (
+    apply_pathchart_validation_to_details,
     build_diagnosis_preview,
     record_audit_diff,
     snapshot_diagnosis_state,
@@ -152,7 +157,17 @@ def _populate_diagnosis_from_form(dx: PatientDiagnosis, form: DiagnosisEntryForm
         # Remove oncology details if user switched an oncology diagnosis to Other Medical Condition
         OncologyDiagnosisDetails.objects.filter(diagnosis=dx).delete()
     else:
-        details, _ = OncologyDiagnosisDetails.objects.get_or_create(diagnosis=dx)
+        details, det_created = OncologyDiagnosisDetails.objects.get_or_create(diagnosis=dx)
+        prev_topo_id = None if det_created else details.icdo_topography_id
+        prev_hist_id = None if det_created else details.histology_term_id
+        prev_year = None if det_created else details.pathchart_diagnosis_year
+        new_year = dx.date_of_diagnosis.year if dx.date_of_diagnosis else None
+        coding_changed = (
+            det_created
+            or (prev_topo_id != (icdo_topo.id if icdo_topo else None))
+            or (prev_hist_id != (histo_term.id if histo_term else None))
+            or (prev_year != new_year)
+        )
         details.primary_site = site
         details.anatomical_subsite = subsite
         details.icdo_topography = icdo_topo
@@ -174,6 +189,16 @@ def _populate_diagnosis_from_form(dx: PatientDiagnosis, form: DiagnosisEntryForm
         details.pathology_remarks = cd.get('pathology_remarks', '').strip()
         details.full_clean()
         details.save()
+        apply_pathchart_validation_to_details(
+            dx,
+            details=details,
+            user=user,
+            trigger='live_entry' if is_new else 'edit',
+            explicit_override=bool(cd.get('pathchart_override_confirmed')),
+            override_reason=(cd.get('pathchart_override_reason') or '').strip(),
+            override_justification=(cd.get('pathchart_override_justification') or '').strip(),
+            coding_changed=coding_changed,
+        )
 
 
 @capability_required(can_enter_clinical)
@@ -189,7 +214,7 @@ def diagnosis_create_view(request, mr_no):
     defaults = _get_default_lookups()
 
     if request.method == 'POST':
-        form = DiagnosisEntryForm(request.POST)
+        form = DiagnosisEntryForm(request.POST, user=request.user)
         if form.is_valid():
             with transaction.atomic():
                 dx = PatientDiagnosis(patient=patient)
@@ -253,6 +278,7 @@ def diagnosis_create_view(request, mr_no):
         'selected_icd11': selected_icd11,
         'selected_histology': selected_histology,
         'selected_topography': selected_topography,
+        'can_override_pathchart': can_override_pathchart(request.user),
     })
 
 
@@ -265,6 +291,7 @@ def diagnosis_edit_view(request, diagnosis_id):
             'oncology_details__icdo_topography__release',
             'oncology_details__histology_term__histology_code__behaviour',
             'oncology_details__histopathology_availability', 'oncology_details__histological_grade',
+            'oncology_details__pathchart_release',
         ),
         pk=diagnosis_id,
     )
@@ -272,7 +299,7 @@ def diagnosis_edit_view(request, diagnosis_id):
     details = getattr(dx, 'oncology_details', None)
 
     if request.method == 'POST':
-        form = DiagnosisEntryForm(request.POST, instance=dx)
+        form = DiagnosisEntryForm(request.POST, instance=dx, user=request.user)
         if form.is_valid():
             before = snapshot_diagnosis_state(dx)
             prev_status = dx.clinical_status
@@ -337,8 +364,11 @@ def diagnosis_edit_view(request, diagnosis_id):
                 'histopathology_report_text': details.histopathology_report_text,
                 'partial_pathology_findings': details.partial_pathology_findings,
                 'pathology_remarks': details.pathology_remarks,
+                'pathchart_override_confirmed': details.pathchart_is_overridden,
+                'pathchart_override_reason': details.pathchart_override_reason,
+                'pathchart_override_justification': details.pathchart_override_justification,
             })
-        form = DiagnosisEntryForm(initial=initial, instance=dx)
+        form = DiagnosisEntryForm(initial=initial, instance=dx, user=request.user)
         category = dx.diagnosis_category
         workflow = dx.entry_workflow
 
@@ -366,6 +396,7 @@ def diagnosis_edit_view(request, diagnosis_id):
         'selected_icd11': selected_icd11,
         'selected_histology': selected_histology,
         'selected_topography': selected_topography,
+        'can_override_pathchart': can_override_pathchart(request.user),
     })
 
 
@@ -375,13 +406,17 @@ def diagnosis_detail_view(request, diagnosis_id):
         PatientDiagnosis.objects.select_related(
             'patient', 'icd11_entity', 'diagnostic_certainty', 'clinical_status',
             'oncology_details__primary_site', 'oncology_details__anatomical_subsite',
+            'oncology_details__icdo_topography__release',
             'oncology_details__histology_term', 'oncology_details__histology_code__behaviour',
             'oncology_details__histopathology_availability', 'oncology_details__histological_grade',
+            'oncology_details__pathchart_release', 'oncology_details__pathchart_overridden_by',
+            'oncology_details__pathchart_reviewed_by',
         ).prefetch_related(
             'bases_of_diagnosis',
             'outgoing_relationships__target_diagnosis',
             'incoming_relationships__source_diagnosis',
             'treatment_links',
+            'pathchart_snapshots',
         ),
         pk=diagnosis_id,
     )
@@ -391,6 +426,8 @@ def diagnosis_detail_view(request, diagnosis_id):
         'details': getattr(dx, 'oncology_details', None),
         'outgoing_rels': dx.outgoing_relationships.filter(is_active=True),
         'incoming_rels': dx.incoming_relationships.filter(is_active=True),
+        'pathchart_snapshots': dx.pathchart_snapshots.all()[:10],
+        'can_review_coding': can_review_coding_discrepancies(request.user),
     })
 
 
@@ -399,11 +436,13 @@ def diagnosis_history_view(request, diagnosis_id):
     dx = get_object_or_404(PatientDiagnosis.objects.select_related('patient'), pk=diagnosis_id)
     audit_entries = dx.audit_history.all()
     status_entries = dx.status_history.select_related('previous_status', 'new_status').all()
+    pathchart_snapshots = dx.pathchart_snapshots.select_related('pathchart_release').all()
     return render(request, 'diagnosis/diagnosis_history.html', {
         'dx': dx,
         'patient': dx.patient,
         'audit_entries': audit_entries,
         'status_entries': status_entries,
+        'pathchart_snapshots': pathchart_snapshots,
     })
 
 
@@ -570,6 +609,12 @@ def diagnosis_retrospective_coding_view(request, diagnosis_id):
                 details.topography_override_reason = ''
                 details.full_clean()
                 details.save()
+                apply_pathchart_validation_to_details(
+                    dx,
+                    details=details,
+                    user=request.user,
+                    trigger='coding_review',
+                )
                 dx.last_modified_by = request.user
                 dx.last_modified_by_name = request.user.username
                 dx.save(update_fields=['last_modified_by', 'last_modified_by_name', 'last_modified_at'])
@@ -602,6 +647,156 @@ def diagnosis_retrospective_coding_view(request, diagnosis_id):
 def _pseudonymize_patient_id(raw_id: str) -> str:
     digest = hashlib.sha256(f"{settings.SECRET_KEY}:{raw_id}".encode('utf-8')).hexdigest()[:10].upper()
     return f"PT-{digest}"
+
+
+@capability_required(can_review_coding_discrepancies)
+def coding_review_dashboard_view(request):
+    """Registrar & clinical Cancer PathCHART coding discrepancy review worklist."""
+    status_filter = request.GET.get('status', 'flagged')
+    review_filter = request.GET.get('review_status', '').strip()
+    year_filter = request.GET.get('year', '').strip()
+    override_only = request.GET.get('override_only') == '1'
+
+    qs = (
+        PatientDiagnosis.objects.filter(is_active=True)
+        .exclude(diagnosis_category=PatientDiagnosis.CATEGORY_OTHER)
+        .select_related(
+            'patient',
+            'diagnostic_certainty',
+            'clinical_status',
+            'oncology_details__icdo_topography',
+            'oncology_details__histology_code',
+            'oncology_details__pathchart_release',
+            'oncology_details__pathchart_overridden_by',
+            'oncology_details__pathchart_reviewed_by',
+        )
+        .order_by('-oncology_details__pathchart_validated_at', '-date_of_diagnosis')
+    )
+    if status_filter == 'flagged':
+        qs = qs.filter(
+            oncology_details__pathchart_interpreted_status__in=(
+                'impossible', 'unlikely', 'not_yet_reviewed', 'missing_combination', 'release_unavailable'
+            )
+        )
+    elif status_filter and status_filter != 'all':
+        qs = qs.filter(oncology_details__pathchart_interpreted_status=status_filter)
+
+    if review_filter:
+        qs = qs.filter(oncology_details__pathchart_review_status=review_filter)
+    if year_filter and year_filter.isdigit():
+        qs = qs.filter(oncology_details__pathchart_diagnosis_year=int(year_filter))
+    if override_only:
+        qs = qs.filter(oncology_details__pathchart_is_overridden=True)
+
+    counts = {
+        'impossible': PatientDiagnosis.objects.filter(
+            is_active=True, oncology_details__pathchart_interpreted_status='impossible'
+        ).count(),
+        'unlikely': PatientDiagnosis.objects.filter(
+            is_active=True, oncology_details__pathchart_interpreted_status='unlikely'
+        ).count(),
+        'pending_review': PatientDiagnosis.objects.filter(
+            is_active=True, oncology_details__pathchart_review_status='pending_review'
+        ).count(),
+        'overridden': PatientDiagnosis.objects.filter(
+            is_active=True, oncology_details__pathchart_is_overridden=True
+        ).count(),
+    }
+
+    return render(request, 'diagnosis/coding_review_dashboard.html', {
+        'diagnoses': qs[:200],
+        'counts': counts,
+        'status_filter': status_filter,
+        'review_filter': review_filter,
+        'year_filter': year_filter,
+        'override_only': override_only,
+        'review_choices': OncologyDiagnosisDetails.PATHCHART_REVIEW_CHOICES,
+    })
+
+
+@capability_required(can_review_coding_discrepancies)
+def diagnosis_coding_review_action_view(request, diagnosis_id):
+    dx = get_object_or_404(
+        PatientDiagnosis.objects.select_related(
+            'patient',
+            'oncology_details__pathchart_release',
+            'oncology_details__icdo_topography',
+            'oncology_details__histology_code',
+        ),
+        pk=diagnosis_id,
+    )
+    details = getattr(dx, 'oncology_details', None)
+    if not details:
+        messages.error(request, 'Oncology details required for PathCHART coding review.')
+        return redirect('diagnosis_detail', diagnosis_id=dx.diagnosis_id)
+
+    if request.method == 'POST':
+        form = PathchartCodingReviewForm(request.POST)
+        if form.is_valid():
+            before = snapshot_diagnosis_state(dx)
+            new_rev = form.cleaned_data['review_status']
+            notes = form.cleaned_data['review_notes'].strip()
+            with transaction.atomic():
+                details.pathchart_review_status = new_rev
+                details.pathchart_review_notes = notes
+                details.pathchart_reviewed_by = request.user
+                details.pathchart_reviewed_at = timezone.now()
+                details.save(update_fields=[
+                    'pathchart_review_status',
+                    'pathchart_review_notes',
+                    'pathchart_reviewed_by',
+                    'pathchart_reviewed_at',
+                ])
+                DiagnosisPathchartSnapshot.objects.create(
+                    diagnosis=dx,
+                    topography_code=details.selected_topography_code or '',
+                    morphology_code=details.selected_morphology_code or '',
+                    behaviour_code=details.selected_behaviour_code or '',
+                    diagnosis_year=details.pathchart_diagnosis_year,
+                    pathchart_release=details.pathchart_release,
+                    release_version_snapshot=(
+                        details.pathchart_release.release_version if details.pathchart_release_id else ''
+                    ),
+                    full_key=details.pathchart_full_key or '',
+                    raw_status_code=details.pathchart_raw_status or '',
+                    interpreted_status=details.pathchart_interpreted_status,
+                    registry_discrepancy_status=details.registry_discrepancy_status,
+                    validation_trigger='coding_review',
+                    is_overridden=details.pathchart_is_overridden,
+                    override_reason=details.pathchart_override_reason,
+                    override_justification=details.pathchart_override_justification,
+                    overridden_by_name=(
+                        details.pathchart_overridden_by.username
+                        if details.pathchart_overridden_by_id else ''
+                    ),
+                    review_status=details.pathchart_review_status,
+                    review_notes=notes,
+                    reviewed_by_name=request.user.username,
+                    validated_by=request.user,
+                    validated_by_name=request.user.username,
+                )
+                dx.refresh_from_db()
+                record_audit_diff(
+                    dx,
+                    before,
+                    snapshot_diagnosis_state(dx),
+                    user=request.user,
+                    reason=f"PathCHART Coding Review ({new_rev}): {notes[:180]}",
+                )
+            messages.success(request, f"Recorded Cancer PathCHART coding review status: {details.get_pathchart_review_status_display()}.")
+            return redirect('diagnosis_detail', diagnosis_id=dx.diagnosis_id)
+    else:
+        form = PathchartCodingReviewForm(initial={
+            'review_status': details.pathchart_review_status if details.pathchart_review_status != 'not_required' else 'verified_override',
+            'review_notes': details.pathchart_review_notes,
+        })
+
+    return render(request, 'diagnosis/diagnosis_coding_review.html', {
+        'dx': dx,
+        'patient': dx.patient,
+        'details': details,
+        'form': form,
+    })
 
 
 def _serialize_export_row(d: PatientDiagnosis, deidentified: bool) -> dict:
@@ -643,11 +838,33 @@ def _serialize_export_row(d: PatientDiagnosis, deidentified: bool) -> dict:
             det.histopathology_availability.name if (det and det.histopathology_availability_id) else ''
         ),
         'date_of_diagnosis': d.date_of_diagnosis.isoformat() if d.date_of_diagnosis else '',
+        'diagnosis_year': d.date_of_diagnosis.year if d.date_of_diagnosis else (det.pathchart_diagnosis_year if det else ''),
         'diagnostic_certainty': d.diagnostic_certainty.name,
         'clinical_status': d.clinical_status.name,
         'is_independent_primary_malignancy': d.is_independent_primary_malignancy,
         'related_diagnosis_identifier': str(rel.target_diagnosis.diagnosis_uid) if rel else '',
         'relationship_type': rel.get_relationship_type_display() if rel else '',
+        'pathchart_release_version': (
+            det.pathchart_release.release_version if (det and det.pathchart_release_id) else (det.pathchart_validation_source if det else '')
+        ),
+        'pathchart_classification_edition': (
+            f"ICD-O-{det.pathchart_target_edition}"
+            if (det and det.pathchart_target_edition)
+            else (f"ICD-O-{det.pathchart_release.target_icdo_edition}" if (det and det.pathchart_release_id and det.pathchart_release.target_icdo_edition) else '')
+        ),
+        'pathchart_interpretation_version': det.pathchart_interpretation_version if det else '',
+        'pathchart_full_key': det.pathchart_full_key if det else '',
+        'pathchart_raw_status': det.pathchart_raw_status if det else '',
+        'pathchart_interpreted_status': det.pathchart_interpreted_status if det else '',
+        'pathchart_override_flag': bool(det.pathchart_is_overridden) if det else False,
+        'pathchart_override_reason': det.get_pathchart_override_reason_display() if (det and det.pathchart_override_reason) else '',
+        'pathchart_override_justification': (
+            '[REDACTED IN DE-IDENTIFIED EXPORT]'
+            if (deidentified and det and det.pathchart_override_justification)
+            else (det.pathchart_override_justification if det else '')
+        ),
+        'pathchart_review_status': det.get_pathchart_review_status_display() if det else '',
+        'registry_discrepancy_status': det.registry_discrepancy_status if det else '',
     }
 
 
@@ -660,9 +877,14 @@ EXPORT_FIELDNAMES = [
     'topography_coding_status', 'laterality', 'selected_histology_term',
     'morphology_code', 'behaviour_code', 'combined_morphology_behaviour',
     'histology_release_version', 'histological_grade', 'histopathology_availability',
-    'date_of_diagnosis', 'diagnostic_certainty', 'clinical_status',
+    'date_of_diagnosis', 'diagnosis_year', 'diagnostic_certainty', 'clinical_status',
     'is_independent_primary_malignancy', 'related_diagnosis_identifier',
-    'relationship_type',
+    'relationship_type', 'pathchart_release_version', 'pathchart_classification_edition',
+    'pathchart_interpretation_version', 'pathchart_full_key',
+    'pathchart_raw_status', 'pathchart_interpreted_status',
+    'pathchart_override_flag', 'pathchart_override_reason',
+    'pathchart_override_justification', 'pathchart_review_status',
+    'registry_discrepancy_status',
 ]
 
 
@@ -683,6 +905,7 @@ def research_export_view(request):
             'oncology_details__histology_term',
             'oncology_details__histology_code',
             'oncology_details__histological_grade',
+            'oncology_details__pathchart_release',
         )
         .prefetch_related('outgoing_relationships__target_diagnosis')
         .order_by('-date_of_diagnosis', 'diagnosis_id')
@@ -695,6 +918,7 @@ def research_export_view(request):
     status_id = request.GET.get('status_id', '').strip()
     certainty_id = request.GET.get('certainty_id', '').strip()
     primary_only = request.GET.get('primary_only') == '1'
+    pathchart_status = request.GET.get('pathchart_status', '').strip()
     mode = request.GET.get('mode', 'identifiable').strip().lower()
     if mode not in ('identifiable', 'deidentified'):
         mode = 'identifiable'
@@ -716,6 +940,8 @@ def research_export_view(request):
         qs = qs.filter(clinical_status_id=int(status_id))
     if certainty_id and certainty_id.isdigit():
         qs = qs.filter(diagnostic_certainty_id=int(certainty_id))
+    if pathchart_status:
+        qs = qs.filter(oncology_details__pathchart_interpreted_status=pathchart_status)
 
     def iter_filtered():
         for d in qs.iterator(chunk_size=500):
@@ -790,7 +1016,9 @@ def research_export_view(request):
             'site_id': site_id,
             'status_id': status_id,
             'certainty_id': certainty_id,
+            'pathchart_status': pathchart_status,
             'primary_only': primary_only,
             'mode': mode,
         },
+        'pathchart_statuses': OncologyDiagnosisDetails.PATHCHART_STATUS_CHOICES,
     })

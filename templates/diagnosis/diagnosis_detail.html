@@ -13,6 +13,9 @@
             <a href="{% url 'diagnosis_status_update' dx.diagnosis_id %}" class="btn-access btn-sm">🔄 Update Status</a>
             {% if dx.is_oncological %}
                 <a href="{% url 'diagnosis_retrospective_coding' dx.diagnosis_id %}" class="btn-access btn-sm">🏷️ Retrospective Coding</a>
+                {% if CAN_REVIEW_CODING %}
+                    <a href="{% url 'diagnosis_coding_review_action' dx.diagnosis_id %}" class="btn-access btn-sm">🧬 Coding Review</a>
+                {% endif %}
             {% endif %}
             <a href="{% url 'diagnosis_relationship_create' dx.diagnosis_id %}" class="btn-access btn-sm">🔗 Link Related Diagnosis</a>
             {% if dx.is_active %}
@@ -95,6 +98,37 @@
                 &bull; Histology Version: {{ details.selected_histology_version }}
             {% endif %}
         </div>
+
+        {% if details %}
+        <div class="access-panel" style="margin-top: 12px; margin-bottom: 0;">
+            <div class="access-panel-header">
+                <span>🧬 Cancer PathCHART Site–Morphology–Behaviour Validation</span>
+                <span class="badge-pill {% if details.pathchart_interpreted_status == 'valid' %}badge-success{% elif details.pathchart_interpreted_status == 'unlikely' %}badge-warning{% elif details.pathchart_interpreted_status == 'impossible' %}badge-danger{% else %}badge-secondary{% endif %}">
+                    {{ details.get_pathchart_interpreted_status_display }}
+                    {% if details.pathchart_raw_status %}(raw={{ details.pathchart_raw_status }}){% endif %}
+                </span>
+            </div>
+            <div class="access-panel-body">
+                <div class="form-grid">
+                    <div><strong>PathCHART Release:</strong> {{ details.pathchart_release.release_version|default:details.pathchart_validation_source|default:'Not Evaluated' }}</div>
+                    <div><strong>Diagnosis Year:</strong> {{ details.pathchart_diagnosis_year|default:'-' }}</div>
+                    <div><strong>FullKey:</strong> <code>{{ details.pathchart_full_key|default:'—' }}</code></div>
+                    <div><strong>Registry Discrepancy Status:</strong> <strong>{{ details.get_registry_discrepancy_status_display }}</strong></div>
+                    <div><strong>Coding Review Status:</strong> {{ details.get_pathchart_review_status_display }}</div>
+                    <div><strong>Clinical Override:</strong> {% if details.pathchart_is_overridden %}Yes ({{ details.get_pathchart_override_reason_display }}){% else %}No{% endif %}</div>
+                </div>
+                {% if details.pathchart_is_overridden %}
+                    <div style="margin-top: 8px; padding: 8px; background:#fff8e1; border:1px solid #ffe082;">
+                        <strong>Override Justification</strong> (by {{ details.pathchart_overridden_by.username|default:'clinician' }} on {{ details.pathchart_overridden_at|date:'d-M-Y H:i' }}):
+                        {{ details.pathchart_override_justification }}
+                    </div>
+                {% endif %}
+                {% if details.pathchart_review_notes %}
+                    <div style="margin-top: 8px;"><strong>Coding Review Notes</strong> ({{ details.pathchart_reviewed_by.username|default:'reviewer' }}): {{ details.pathchart_review_notes }}</div>
+                {% endif %}
+            </div>
+        </div>
+        {% endif %}
     </div>
 </div>
 

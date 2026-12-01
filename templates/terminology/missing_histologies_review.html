@@ -1,0 +1,104 @@
+{% extends 'base.html' %}
+
+{% block title %}Missing PathCHART Histology Review — Oncology HMS{% endblock %}
+
+{% block content %}
+<div class="access-panel">
+    <div class="access-panel-header">
+        <span>🔬 Unmatched Cancer PathCHART Morphology–Behaviour Review Queue</span>
+        <div style="display:flex; gap:6px;">
+            <a href="{% url 'terminology_pathchart_explorer' %}" class="btn-access btn-sm">🧬 PathCHART Explorer</a>
+            <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access btn-sm">← Terminology Console</a>
+        </div>
+    </div>
+    <div class="access-panel-body">
+        <div class="form-grid" style="margin-bottom: 12px;">
+            <div class="access-panel" style="margin:0;"><div class="access-panel-body">Total Unmatched Pairs: <strong>{{ total_count }}</strong></div></div>
+            <div class="access-panel" style="margin:0;"><div class="access-panel-body">Priority (&ge;1 Valid Site Combo): <strong style="color:#b71c1c;">{{ priority_count }}</strong></div></div>
+            <div class="access-panel" style="margin:0;"><div class="access-panel-body">Pending Review: <strong>{{ pending_count }}</strong></div></div>
+            <div class="access-panel" style="margin:0;"><div class="access-panel-body">Verified &amp; Imported: <strong style="color:#1b5e20;">{{ imported_count }}</strong></div></div>
+        </div>
+
+        <p class="help-hint" style="margin-top:0;">
+            Terms shown here come from NCI SEER Cancer PathCHART ChangeList (Sept 2026, ICD-O-3.2). Missing pairs are <strong>never auto-imported</strong>; review clinically verified entries individually before adding to the local histology master.
+        </p>
+
+        <form method="get" class="form-grid" style="margin-bottom: 12px;">
+            <div class="form-field">
+                <label>Search Code or Term</label>
+                <input type="text" name="q" value="{{ q }}" class="form-control" placeholder="e.g. 8500/2, carcinoma">
+            </div>
+            <div class="form-field">
+                <label>Review Status</label>
+                <select name="review_status" class="form-control">
+                    <option value="">All Statuses</option>
+                    {% for k, lbl in review_choices %}
+                        <option value="{{ k }}" {% if status_filter == k %}selected{% endif %}>{{ lbl }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-field" style="justify-content: flex-end;">
+                <label><input type="checkbox" name="priority" value="1" {% if priority_only %}checked{% endif %}> Priority Only (&ge;1 Valid Combination)</label>
+                <button type="submit" class="btn-access btn-primary-action btn-sm" style="margin-top:4px;">Filter Queue</button>
+            </div>
+        </form>
+
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Code</th>
+                    <th>Valid / Unl / Imp / NR</th>
+                    <th>Years</th>
+                    <th>Verified Official ICD-O-3.2 Term &amp; Source</th>
+                    <th>Associated Sites &amp; Local Partial Matches</th>
+                    <th>Status &amp; Administrative Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for rec in records %}
+                <tr>
+                    <td>
+                        <strong><code>{{ rec.combined_code }}</code></strong><br>
+                        <span class="help-hint">{{ rec.get_recommended_action_display }}</span>
+                    </td>
+                    <td>
+                        <strong style="color:#1b5e20;">{{ rec.valid_count }}</strong> /
+                        {{ rec.unlikely_count }} /
+                        {{ rec.impossible_count }} /
+                        {{ rec.not_reviewed_count }}
+                    </td>
+                    <td>{{ rec.applicable_years|default:'—' }}</td>
+                    <td>
+                        <strong>{{ rec.verified_official_term|default:'No verified label' }}</strong><br>
+                        <span class="help-hint">{{ rec.official_term_source|default:'Requires official verification' }}</span>
+                    </td>
+                    <td>
+                        <div><strong>Sites:</strong> {{ rec.associated_sites_sample|truncatechars:80 }}</div>
+                        <div class="help-hint"><strong>Local partial:</strong> {{ rec.local_partial_matches|truncatechars:90 }}</div>
+                    </td>
+                    <td>
+                        <div><span class="badge-pill {% if rec.review_status == 'imported' %}badge-success{% elif rec.review_status == 'verified_ready' %}badge-info{% else %}badge-secondary{% endif %}">{{ rec.get_review_status_display }}</span></div>
+                        {% if rec.review_status != 'imported' %}
+                        <form method="post" style="margin-top:6px; display:flex; flex-direction:column; gap:4px;">
+                            {% csrf_token %}
+                            <input type="hidden" name="rec_id" value="{{ rec.id }}">
+                            <input type="text" name="verified_official_term" value="{{ rec.verified_official_term }}" class="form-control" style="font-size:11px;" placeholder="Official ICD-O-3.2 term">
+                            <input type="text" name="review_notes" value="{{ rec.review_notes }}" class="form-control" style="font-size:11px;" placeholder="Review notes">
+                            <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                                <button type="submit" name="action" value="import_verified" class="btn-access btn-approve btn-sm">Verify &amp; Import</button>
+                                <button type="submit" name="action" value="defer" class="btn-access btn-sm">Defer</button>
+                            </div>
+                        </form>
+                        {% else %}
+                            <div class="help-hint">Reviewed by {{ rec.reviewed_by }} ({{ rec.reviewed_at|date:'d-M-Y' }})</div>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6">No unmatched histology reconciliation records match the filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

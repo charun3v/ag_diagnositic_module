@@ -46,6 +46,9 @@
         {% if CAN_EXPORT_DATA %}
             <a href="{% url 'diagnosis_research_export' %}" class="btn-access">📊 Research Export</a>
         {% endif %}
+        {% if CAN_REVIEW_CODING %}
+            <a href="{% url 'diagnosis_coding_review_dashboard' %}" class="btn-access">🩺 Coding Review</a>
+        {% endif %}
         {% if CAN_MANAGE_TERMINOLOGY %}
             <a href="{% url 'terminology_admin_dashboard' %}" class="btn-access">⚙️ Terminology Admin</a>
         {% endif %}

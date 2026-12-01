@@ -71,4 +71,46 @@
         </table>
     </div>
 </div>
+
+<div class="access-panel">
+    <div class="access-panel-header"><span>🧬 Historical Cancer PathCHART Validation &amp; Override Snapshots</span></div>
+    <div class="access-panel-body">
+        <table class="access-table">
+            <thead>
+                <tr>
+                    <th>Validated At</th>
+                    <th>Trigger</th>
+                    <th>Release / Year</th>
+                    <th>FullKey</th>
+                    <th>Raw / Interpreted</th>
+                    <th>Registry Discrepancy</th>
+                    <th>Override / Review</th>
+                    <th>By</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for snap in pathchart_snapshots %}
+                <tr>
+                    <td>{{ snap.validated_at|date:'d-M-Y H:i' }}</td>
+                    <td>{{ snap.get_validation_trigger_display }}</td>
+                    <td>{{ snap.release_version_snapshot|default:'N/A' }} ({{ snap.diagnosis_year|default:'-' }})</td>
+                    <td><code>{{ snap.full_key|default:'-' }}</code></td>
+                    <td>{{ snap.raw_status_code|default:'-' }} / <strong>{{ snap.interpreted_status }}</strong></td>
+                    <td>{{ snap.registry_discrepancy_status }}</td>
+                    <td>
+                        {% if snap.is_overridden %}
+                            Override: {{ snap.override_reason }}
+                        {% else %}
+                            {{ snap.review_status }}
+                        {% endif %}
+                    </td>
+                    <td>{{ snap.validated_by_name }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="8">No Cancer PathCHART validation snapshots recorded yet.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
 {% endblock %}

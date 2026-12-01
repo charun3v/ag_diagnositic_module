@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+
+{% block title %}PathCHART Coding Review — Diagnosis #{{ dx.diagnosis_id }}{% endblock %}
+
+{% block content %}
+<div class="patient-banner">
+    <div><strong>{{ patient.pt_name }}</strong> [MR: {{ patient.mr_no }}] &bull; Diagnosis #{{ dx.diagnosis_id }}</div>
+    <a href="{% url 'diagnosis_detail' dx.diagnosis_id %}" class="btn-access btn-sm">← Back to Diagnosis</a>
+</div>
+
+<div class="access-panel">
+    <div class="access-panel-header"><span>🧬 Review Cancer PathCHART Coding Discrepancy</span></div>
+    <div class="access-panel-body">
+        <div class="form-grid" style="margin-bottom: 12px;">
+            <div><strong>Diagnosis Summary:</strong> {{ dx.short_display }}</div>
+            <div><strong>Topography + Morphology:</strong> <code>{{ details.selected_topography_code|default:'—' }}</code> + <code>{{ details.selected_combined_code|default:'—' }}</code></div>
+            <div><strong>PathCHART Status:</strong> {{ details.get_pathchart_interpreted_status_display }} (Raw: {{ details.pathchart_raw_status|default:'—' }}, Release: {{ details.pathchart_release.release_version|default:'N/A' }})</div>
+            <div><strong>Registry Discrepancy Status:</strong> {{ details.get_registry_discrepancy_status_display }}</div>
+        </div>
+        {% if details.pathchart_is_overridden %}
+            <div class="msg-alert msg-warning" style="margin-bottom: 12px;">
+                <strong>Clinician Override:</strong> {{ details.get_pathchart_override_reason_display }} — {{ details.pathchart_override_justification }}
+            </div>
+        {% endif %}
+
+        <form method="post">
+            {% csrf_token %}
+            <div class="form-field">
+                <label for="id_review_status">Review Decision *</label>
+                {{ form.review_status }}
+                {% if form.review_status.errors %}<div class="field-error">{{ form.review_status.errors|join:", " }}</div>{% endif %}
+            </div>
+            <div class="form-field" style="margin-top: 8px;">
+                <label for="id_review_notes">Review Notes / Pathology &amp; Registry Comments *</label>
+                {{ form.review_notes }}
+                {% if form.review_notes.errors %}<div class="field-error">{{ form.review_notes.errors|join:", " }}</div>{% endif %}
+            </div>
+            <div style="margin-top: 12px; display: flex; gap: 8px;">
+                <button type="submit" class="btn-access btn-primary-action">💾 Save Coding Review</button>
+                <a href="{% url 'diagnosis_coding_review_dashboard' %}" class="btn-access">View Worklist</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
